@@ -2,6 +2,8 @@
 
 An AI coding assistant for [Kate](https://kate-editor.org/) — chat with any OpenAI-compatible LLM, execute tools on your codebase, and iterate automatically, all from inside the editor.
 
+**This is a fork from the original implementation incorporating bugfixes for my system**
+
 <details>
 <summary>Screenshots</summary>
 
