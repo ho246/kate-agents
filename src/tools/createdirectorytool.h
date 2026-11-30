@@ -1,11 +1,11 @@
 #ifndef CREATEDIRECTORYTOOL_H
 #define CREATEDIRECTORYTOOL_H
 
-#include <KLocalizedString>
 
 #include "../toolregistry.h"
 #include <KLocalizedString>
 #include <QDir>
+#include <QFileInfo>
 
 class CreateDirectoryTool : public AgentTool
 {
@@ -36,21 +36,45 @@ public:
     }
 
     QJsonObject execute(const QJsonObject &args) override {
-        QString path = args["path"].toString();
-        
-        QDir dir;
-        if (dir.mkpath(path)) {
-            return QJsonObject{
-                {"success", true},
-                {"message", i18n("Directory created successfully: ") + path},
-                {"path", path}
-            };
-        } else {
+        const QString path = args["path"].toString().trimmed();
+        if (path.isEmpty() || path.contains(QChar::Null)) {
             return QJsonObject{
                 {"success", false},
-                {"message", i18n("Failed to create directory: ") + path}
+                {"error", i18n("Directory path cannot be empty")}
             };
         }
+
+        const QFileInfo info(path);
+        if (info.exists()) {
+            if (info.isDir()) {
+                return QJsonObject{
+                    {"success", true},
+                    {"already_exists", true},
+                    {"message", i18n("Directory already exists: %1", path)},
+                    {"path", info.absoluteFilePath()}
+                };
+            }
+            return QJsonObject{
+                {"success", false},
+                {"error", i18n("A non-directory entry already exists at path: %1", path)}
+            };
+        }
+        
+        QDir dir;
+        if (!dir.mkpath(path)) {
+            return QJsonObject{
+                {"success", false},
+                {"error", i18n("Failed to create directory: %1", path)}
+            };
+        }
+
+        const QString absPath = QFileInfo(path).absoluteFilePath();
+        return QJsonObject{
+            {"success", true},
+            {"already_exists", false},
+            {"message", i18n("Directory created successfully: %1", absPath)},
+            {"path", absPath}
+        };
     }
 
     bool requiresPermission() const override { return true; }

@@ -14,6 +14,7 @@ public:
     QString description() const override;
     QJsonObject parametersSchema() const override;
     QJsonObject execute(const QJsonObject &args) override;
+    bool requiresPermission() const override;
 
 private:
     CodebaseIndexer *m_indexer;

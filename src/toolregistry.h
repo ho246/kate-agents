@@ -13,6 +13,7 @@
 #include <QThread>
 #include <QEventLoop>
 #include <QtConcurrent>
+#include <QApplication>
 #include <QFuture>
 #include <vector>
 

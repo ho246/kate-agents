@@ -452,7 +452,7 @@ void AgentLoop::handleToolCalls(const std::vector<ToolCall> &toolCalls, const QS
     {
 //        QMutexLocker locker(&m_threadsMutex);
         if (!m_threads.contains(threadId)) {
-            emit error(tr("Thread not found: %1").arg(threadId));
+            emit error(i18n("Thread not found: %1").arg(threadId));
             return;
         }
         

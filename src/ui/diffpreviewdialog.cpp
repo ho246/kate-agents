@@ -1,31 +1,25 @@
 #include "diffpreviewdialog.h"
-#include <QFileDialog>
+#include <KLocalizedString>
 #include <QDir>
-#include <QApplication>
-#include <QEvent>
+#include <QStringList>
 
 DiffPreviewDialog::DiffPreviewDialog(const QString &filePath,
                                      const QString &original,
                                      const QString &modified,
                                      QWidget *parent)
     : QDialog(parent)
-    , m_originalLines(original)
-    , m_modifiedLines(modified)
+    , m_filePath(filePath)
+    , m_originalText(original)
+    , m_modifiedText(modified)
 {
-    setWindowTitle(QString("Diff Preview: %1").arg(QDir::toNativeSeparators(filePath)));
-    setMinimumWidth(800);
-    setMinimumHeight(400);
+    setWindowTitle(i18n("Diff Preview: %1", QDir::toNativeSeparators(m_filePath)));
+    resize(900, 500);
 
     setupUi();
+    populateDiffViews();
 
-    m_diffHtmlOriginal = computeSimpleDiff(original, modified);
-    m_diffHtmlModified = computeSimpleDiff(original, modified);
-
-    applyDiffFormatting(m_originalEdit, m_diffHtmlOriginal, "original");
-    applyDiffFormatting(m_modifiedEdit, m_diffHtmlModified, "modified");
-
-    connect(m_originalScroll, &QScrollBar::valueChanged, this, &DiffPreviewDialog::onScrollValueChanged);
-    connect(m_modifiedScroll, &QScrollBar::valueChanged, this, &DiffPreviewDialog::onScrollValueChanged);
+    connect(m_originalScroll, &QScrollBar::valueChanged, this, &DiffPreviewDialog::onOriginalScrollChanged);
+    connect(m_modifiedScroll, &QScrollBar::valueChanged, this, &DiffPreviewDialog::onModifiedScrollChanged);
     connect(m_acceptButton, &QPushButton::clicked, this, &DiffPreviewDialog::onAcceptClicked);
     connect(m_rejectButton, &QPushButton::clicked, this, &DiffPreviewDialog::onRejectClicked);
     connect(m_acceptAllButton, &QPushButton::clicked, this, &DiffPreviewDialog::onAcceptAllClicked);
@@ -37,21 +31,19 @@ void DiffPreviewDialog::setupUi()
     m_mainLayout->setContentsMargins(10, 10, 10, 10);
     m_mainLayout->setSpacing(10);
 
-    m_headerLabel = new QLabel();
-    m_headerLabel->setObjectName("diffPreviewHeader");
-    m_headerLabel->setText(QString("Original: %1 lines").arg(m_originalLines.count('\n') + 1));
+    const int lineCount = m_originalText.isEmpty() ? 0 : m_originalText.count(QLatin1Char('\n')) + 1;
+    m_headerLabel = new QLabel(i18n("Original: %1 lines", lineCount), this);
+    m_headerLabel->setObjectName(QStringLiteral("diffPreviewHeader"));
     m_mainLayout->addWidget(m_headerLabel);
 
-    QSplitter *splitter = new QSplitter(Qt::Horizontal, this);
+    auto *splitter = new QSplitter(Qt::Horizontal, this);
 
-    m_originalEdit = new QTextEdit();
+    m_originalEdit = new QTextEdit(splitter);
     m_originalEdit->setReadOnly(true);
-    m_originalEdit->setHtml(m_diffHtmlOriginal);
     m_originalScroll = m_originalEdit->verticalScrollBar();
 
-    m_modifiedEdit = new QTextEdit();
+    m_modifiedEdit = new QTextEdit(splitter);
     m_modifiedEdit->setReadOnly(true);
-    m_modifiedEdit->setHtml(m_diffHtmlModified);
     m_modifiedScroll = m_modifiedEdit->verticalScrollBar();
 
     splitter->addWidget(m_originalEdit);
@@ -64,86 +56,91 @@ void DiffPreviewDialog::setupUi()
     m_buttonsLayout = new QHBoxLayout();
     m_buttonsLayout->addStretch();
 
-    m_acceptButton = new QPushButton("Accept ✓");
-    m_acceptButton->setObjectName("diffActionButton");
+    m_acceptButton = new QPushButton(i18n("Accept"), this);
+    m_acceptButton->setObjectName(QStringLiteral("diffActionButton"));
 
-    m_rejectButton = new QPushButton("Reject");
-    m_rejectButton->setObjectName("diffActionButton");
+    m_rejectButton = new QPushButton(i18n("Reject"), this);
+    m_rejectButton->setObjectName(QStringLiteral("diffActionButton"));
 
-    m_acceptAllButton = new QPushButton("Accept All");
-    m_acceptAllButton->setObjectName("diffActionButton");
+    m_acceptAllButton = new QPushButton(i18n("Accept All"), this);
+    m_acceptAllButton->setObjectName(QStringLiteral("diffActionButton"));
 
     m_buttonsLayout->addWidget(m_acceptButton);
-    m_buttonsLayout->addWidget(m_rejectButton, 1);
+    m_buttonsLayout->addWidget(m_rejectButton);
     m_buttonsLayout->addWidget(m_acceptAllButton);
     m_buttonsLayout->addStretch();
 
     m_mainLayout->addLayout(m_buttonsLayout);
 }
 
-void DiffPreviewDialog::applyDiffFormatting(QTextEdit *edit, const QString &html, const QString &type)
+void DiffPreviewDialog::populateDiffViews()
 {
-    Q_UNUSED(edit)
-    Q_UNUSED(html)
-    Q_UNUSED(type)
-    // Use native KDE styling - no custom formatting
+    const QStringList origLines = m_originalText.split(QLatin1Char('\n'));
+    const QStringList modLines = m_modifiedText.split(QLatin1Char('\n'));
+    const int maxLines = qMax(origLines.size(), modLines.size());
+
+    QString origHtml;
+    QString modHtml;
+
+    for (int i = 0; i < maxLines; ++i) {
+        const bool hasOrig = i < origLines.size();
+        const bool hasMod = i < modLines.size();
+        const QString origEsc = hasOrig ? escapeHtml(origLines.at(i)) : QString();
+        const QString modEsc = hasMod ? escapeHtml(modLines.at(i)) : QString();
+
+        if (hasOrig && hasMod && origLines.at(i) == modLines.at(i)) {
+            origHtml += QStringLiteral("<div><span style='color:#888;'>%1:</span> %2</div>")
+                            .arg(i + 1)
+                            .arg(origEsc.isEmpty() ? QStringLiteral("&nbsp;") : origEsc);
+            modHtml += QStringLiteral("<div><span style='color:#888;'>%1:</span> %2</div>")
+                           .arg(i + 1)
+                           .arg(modEsc.isEmpty() ? QStringLiteral("&nbsp;") : modEsc);
+        } else {
+            if (hasOrig) {
+                origHtml += QStringLiteral("<div style='background:#ffebee;color:#c62828;'><span style='color:#888;'>%1:</span> - %2</div>")
+                                .arg(i + 1)
+                                .arg(origEsc.isEmpty() ? QStringLiteral("&nbsp;") : origEsc);
+            } else {
+                origHtml += QStringLiteral("<div style='background:#f5f5f5;'>&nbsp;</div>");
+            }
+
+            if (hasMod) {
+                modHtml += QStringLiteral("<div style='background:#e8f5e9;color:#2e7d32;'><span style='color:#888;'>%1:</span> + %2</div>")
+                               .arg(i + 1)
+                               .arg(modEsc.isEmpty() ? QStringLiteral("&nbsp;") : modEsc);
+            } else {
+                modHtml += QStringLiteral("<div style='background:#f5f5f5;'>&nbsp;</div>");
+            }
+        }
+    }
+
+    m_originalEdit->setHtml(origHtml);
+    m_modifiedEdit->setHtml(modHtml);
 }
 
-QString DiffPreviewDialog::computeSimpleDiff(const QString &original, const QString &modified)
+QString DiffPreviewDialog::escapeHtml(const QString &text) const
 {
-    QStringList originalLines = original.split('\n', Qt::SkipEmptyParts);
-    QStringList modifiedLines = modified.split('\n', Qt::SkipEmptyParts);
-
-    QString html;
-
-    for (int i = 0; i < qMin(originalLines.size(), modifiedLines.size()); ++i) {
-        if (originalLines[i] == modifiedLines[i]) {
-            html += QString("<div><span style='background: #666; color: #ddd;'>✓</span></div>")
-                   .arg(i + 1)
-                   .arg(originalLines[i]);
-        } else if (originalLines[i] != modifiedLines[i]) {
-            QString originalLine = originalLines[i].isEmpty() ? "&nbsp;" : originalLines[i];
-            QString modifiedLine = modifiedLines[i].isEmpty() ? "&nbsp;" : modifiedLines[i];
-            
-            html += QString("<div style='padding: 1px 4px; background: #ffebee; color: #c62828; '>&nbsp;</div>");
-            html += QString("<div style='padding: 1px 4px; border-bottom: 1px solid #eee;'>%1</div>")
-                   .arg(originalLine);
-
-            html += QString("<div style='padding: 1px 4px; background: #e8f5e9; color: #2e7d32; '>&nbsp;</div>");
-            html += QString("<div style='padding: 1px 4px; border-bottom: 1px solid #eee;'>%1</div>")
-                   .arg(modifiedLine);
-        }
-    }
-
-    if (originalLines.size() < modifiedLines.size()) {
-        for (int i = originalLines.size(); i < modifiedLines.size(); ++i) {
-            QString line = modifiedLines[i].isEmpty() ? "&nbsp;" : modifiedLines[i];
-            html += QString("<div style='padding: 1px 4px; background: #e8f5e9; color: #2e7d32; '>&nbsp;</div>");
-            html += QString("<div style='padding: 1px 4px; border-bottom: 1px solid #eee;'>%1</div>")
-                   .arg(line);
-        }
-    }
-
-    if (originalLines.size() > modifiedLines.size()) {
-        for (int i = modifiedLines.size(); i < originalLines.size(); ++i) {
-            QString line = originalLines[i].isEmpty() ? "&nbsp;" : originalLines[i];
-            html += QString("<div style='padding: 1px 4px; background: #ffebee; color: #c62828; '>&nbsp;</div>");
-            html += QString("<div style='padding: 1px 4px; border-bottom: 1px solid #eee;'>%1</div>")
-                   .arg(line);
-        }
-    }
-
-    html += QString("<div style='margin-top: 5px; padding-top: 5px; border-top: solid #ddd; '>&nbsp;</div>");
-
-    return html;
+    return text.toHtmlEscaped();
 }
 
-void DiffPreviewDialog::onScrollValueChanged(int value)
+void DiffPreviewDialog::onOriginalScrollChanged(int value)
 {
-    Q_UNUSED(value)
-    if (m_originalScroll->value() != m_modifiedScroll->value()) {
-        m_modifiedScroll->setValue(m_originalScroll->value());
+    if (m_syncingScroll || !m_modifiedScroll) {
+        return;
     }
+    m_syncingScroll = true;
+    m_modifiedScroll->setValue(value);
+    m_syncingScroll = false;
+}
+
+void DiffPreviewDialog::onModifiedScrollChanged(int value)
+{
+    if (m_syncingScroll || !m_originalScroll) {
+        return;
+    }
+    m_syncingScroll = true;
+    m_originalScroll->setValue(value);
+    m_syncingScroll = false;
 }
 
 void DiffPreviewDialog::onAcceptClicked()

@@ -2,10 +2,19 @@
 #define APPLYDIFFTOOL_H
 
 #include "../toolregistry.h"
+#include "../ui/diffpreviewdialog.h"
 #include <KLocalizedString>
+#include <QApplication>
+#include <QDateTime>
+#include <QDialog>
 #include <QFile>
-#include <QTextStream>
+#include <QFileInfo>
+#include <QMetaObject>
 #include <QRegularExpression>
+#include <QSaveFile>
+#include <QStringConverter>
+#include <QTextStream>
+#include <QThread>
 
 class ApplyDiffTool : public AgentTool
 {
@@ -23,115 +32,239 @@ public:
         QJsonObject schema;
         schema["type"] = "object";
         QJsonObject properties;
-        
+
         QJsonObject pathProp;
         pathProp["type"] = "string";
         pathProp["description"] = i18n("Path of the file to modify");
         properties["path"] = pathProp;
-        
+
         QJsonObject diffProp;
         diffProp["type"] = "string";
         diffProp["description"] = i18n("Unified diff to apply");
         properties["diff"] = diffProp;
-        
+
         schema["properties"] = properties;
         schema["required"] = QJsonArray{"path", "diff"};
         return schema;
     }
 
     QJsonObject execute(const QJsonObject &args) override {
-        QString path = args["path"].toString();
-        QString diff = args["diff"].toString();
-        
+        static constexpr qint64 kMaxFileBytes = 2 * 1024 * 1024; // 2 MiB
+        static constexpr qint64 kMaxDiffBytes = 1024 * 1024;      // 1 MiB
+
+        const QString path = args["path"].toString().trimmed();
+        const QString diff = args["diff"].toString();
+
         if (path.isEmpty()) {
             return QJsonObject{
                 {"error", i18n("File path is required")},
                 {"success", false}
             };
         }
-        
-        if (diff.isEmpty()) {
+
+        if (diff.trimmed().isEmpty() || diff.toUtf8().size() > kMaxDiffBytes) {
             return QJsonObject{
-                {"error", i18n("Diff content is required")},
+                {"error", i18n("Diff content is missing or exceeds maximum size")},
                 {"success", false}
             };
         }
-        
+
+        const QFileInfo info(path);
+        if (!info.exists() || !info.isFile()) {
+            return QJsonObject{
+                {"error", i18n("File does not exist or is not a regular file: %1", path)},
+                {"success", false}
+            };
+        }
+
+        if (info.size() > kMaxFileBytes) {
+            return QJsonObject{
+                {"error", i18n("File exceeds maximum patchable size (%1 bytes): %2", kMaxFileBytes, path)},
+                {"success", false}
+            };
+        }
+
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
             return QJsonObject{
-                {"error", i18n("Cannot read file: ") + path},
+                {"error", i18n("Cannot read file (%1): %2", file.errorString(), path)},
                 {"success", false}
             };
         }
-        
+
         QTextStream in(&file);
-        QString content = in.readAll();
+        in.setEncoding(QStringConverter::Utf8);
+        const QString content = in.readAll();
         file.close();
-        
-        QString modifiedContent = applyUnifiedDiff(content, diff);
-        
-        if (modifiedContent.isEmpty()) {
+
+        bool ok = false;
+        const QString modifiedContent = applyUnifiedDiff(content, diff, &ok);
+        if (!ok) {
             return QJsonObject{
                 {"error", i18n("Failed to apply diff. The patch may not apply cleanly.")},
                 {"success", false}
             };
         }
-        
-        if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+
+        int dialogResult = QDialog::Rejected;
+        auto showDialog = [&]() {
+            DiffPreviewDialog dlg(path, content, modifiedContent);
+            dialogResult = dlg.exec();
+        };
+
+        if (!qApp || QThread::currentThread() == qApp->thread()) {
+            showDialog();
+        } else {
+            QMetaObject::invokeMethod(qApp, showDialog, Qt::BlockingQueuedConnection);
+        }
+
+        if (dialogResult != QDialog::Accepted) {
             return QJsonObject{
-                {"error", i18n("Cannot write to file: ") + path},
+                {"error", i18n("Diff rejected by user")},
                 {"success", false}
             };
         }
-        
-        QTextStream out(&file);
+
+        const QString backupPath = path + QStringLiteral(".bak.")
+            + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
+        const bool backupOk = QFile::copy(path, backupPath);
+
+        QSaveFile saveFile(path);
+        if (!saveFile.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            return QJsonObject{
+                {"error", i18n("Cannot open file for writing (%1): %2", saveFile.errorString(), path)},
+                {"success", false}
+            };
+        }
+
+        QTextStream out(&saveFile);
+        out.setEncoding(QStringConverter::Utf8);
         out << modifiedContent;
-        file.close();
-        
+        out.flush();
+
+        if (out.status() != QTextStream::Ok || !saveFile.commit()) {
+            return QJsonObject{
+                {"error", i18n("Failed to write updated content to file: %1", path)},
+                {"success", false}
+            };
+        }
+
         return QJsonObject{
             {"success", true},
             {"message", i18n("Diff applied successfully to %1", path)},
-            {"path", path}
+            {"path", path},
+            {"backup", backupOk ? backupPath : QString()}
         };
     }
 
     bool requiresPermission() const override { return true; }
 
 private:
-    QString applyUnifiedDiff(const QString &originalContent, const QString &diff) {
-        Q_UNUSED(originalContent);
-        QStringList lines = diff.split('\n');
-        
-        if (diff.contains("+++")) {
-            bool foundNewHeader = false;
-            QStringList newLines;
-            
-            for (const QString &line : lines) {
-                if (line.startsWith("+++")) {
-                    foundNewHeader = true;
+    QString applyUnifiedDiff(const QString &originalContent, const QString &diff, bool *ok) {
+        if (ok) {
+            *ok = false;
+        }
+
+        const bool hadTrailingNewline = originalContent.endsWith(QLatin1Char('\n'));
+        QStringList origLines = originalContent.split(QLatin1Char('\n'));
+        if (hadTrailingNewline && !origLines.isEmpty() && origLines.last().isEmpty()) {
+            origLines.removeLast();
+        }
+
+        static const QRegularExpression hunkHeaderRe(
+            QStringLiteral("^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@")
+        );
+
+        const QStringList diffLines = diff.split(QLatin1Char('\n'));
+        QStringList output;
+        int origIndex = 0;
+        bool sawHunk = false;
+
+        int i = 0;
+        while (i < diffLines.size()) {
+            const QString &line = diffLines.at(i);
+
+            if (line.startsWith(QStringLiteral("diff "))
+                || line.startsWith(QStringLiteral("index "))
+                || line.startsWith(QStringLiteral("--- "))
+                || line.startsWith(QStringLiteral("+++ "))) {
+                ++i;
+                continue;
+            }
+
+            const QRegularExpressionMatch match = hunkHeaderRe.match(line);
+            if (!match.hasMatch()) {
+                if (!sawHunk && line.trimmed().isEmpty()) {
+                    ++i;
                     continue;
                 }
-                
-                if (foundNewHeader) {
-                    if (line.startsWith("-")) {
-                        continue;
-                    } else if (line.startsWith("+")) {
-                        newLines.append(line.mid(1));
-                    } else if (line.startsWith("@@") || line.startsWith("diff ") || line.startsWith("index ")) {
-                        continue;
-                    } else {
-                        newLines.append(line);
-                    }
-                }
+                return QString();
             }
-            
-            if (!newLines.isEmpty()) {
-                return newLines.join('\n');
+
+            sawHunk = true;
+            const int oldStart = qMax(0, match.captured(1).toInt() - 1);
+            if (oldStart < origIndex || oldStart > origLines.size()) {
+                return QString();
+            }
+
+            while (origIndex < oldStart) {
+                output.append(origLines.at(origIndex++));
+            }
+
+            ++i;
+            while (i < diffLines.size()) {
+                const QString &hunkLine = diffLines.at(i);
+                if (hunkLine.startsWith(QStringLiteral("@@ ")) || hunkLine.startsWith(QStringLiteral("diff "))) {
+                    break;
+                }
+                if (hunkLine.startsWith(QStringLiteral("\\ No newline at end of file"))) {
+                    ++i;
+                    continue;
+                }
+                if (hunkLine.isEmpty()) {
+                    return QString();
+                }
+
+                const QChar prefix = hunkLine.at(0);
+                const QString body = hunkLine.mid(1);
+
+                if (prefix == QLatin1Char(' ')) {
+                    if (origIndex >= origLines.size() || origLines.at(origIndex) != body) {
+                        return QString();
+                    }
+                    output.append(body);
+                    ++origIndex;
+                } else if (prefix == QLatin1Char('-')) {
+                    if (origIndex >= origLines.size() || origLines.at(origIndex) != body) {
+                        return QString();
+                    }
+                    ++origIndex;
+                } else if (prefix == QLatin1Char('+')) {
+                    output.append(body);
+                } else {
+                    return QString();
+                }
+                ++i;
             }
         }
-        
-        return QString();
+
+        if (!sawHunk) {
+            return QString();
+        }
+
+        while (origIndex < origLines.size()) {
+            output.append(origLines.at(origIndex++));
+        }
+
+        if (ok) {
+            *ok = true;
+        }
+
+        QString result = output.join(QLatin1Char('\n'));
+        if (hadTrailingNewline && !result.isEmpty()) {
+            result.append(QLatin1Char('\n'));
+        }
+        return result;
     }
 };
 
