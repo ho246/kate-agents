@@ -132,8 +132,9 @@ QJsonObject ToolRegistry::executeTool(const QString &name, const QJsonObject &ar
             result["hint"] = i18n("This command is blocked for security reasons. Try a safer alternative or request permission for specific commands.");
         }
     }
-    
-    result.insert("success", true);
+    if (!result.contains("success")) {
+        result.insert("success", !result.contains("error"));
+    }
     return result;
 }
 

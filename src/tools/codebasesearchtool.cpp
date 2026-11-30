@@ -1,5 +1,6 @@
 #include "codebasesearchtool.h"
 #include <QJsonArray>
+#include <QtGlobal>
 #include <KLocalizedString>
 
 CodebaseSearchTool::CodebaseSearchTool(CodebaseIndexer *indexer, QObject *parent)
@@ -9,12 +10,12 @@ CodebaseSearchTool::CodebaseSearchTool(CodebaseIndexer *indexer, QObject *parent
 
 QString CodebaseSearchTool::name() const
 {
-    return "codebase_search";
+    return QStringLiteral("codebase_search");
 }
 
 QString CodebaseSearchTool::description() const
 {
-    return QObject::tr(
+    return i18n(
         "Search the codebase for symbols, functions, classes, or content. "
         "Use this to understand the project structure, find specific functions, "
         "or discover how certain patterns are implemented. "
@@ -80,34 +81,38 @@ QJsonObject CodebaseSearchTool::execute(const QJsonObject &args)
         return makeError(i18n("Codebase indexer not available"));
     }
     
-    QString query = args["query"].toString();
-    QString searchType = args["searchType"].toString("symbol");
-    int limit = args["limit"].toInt(20);
-    
+    const QString query = args[QStringLiteral("query")].toString().trimmed();
+    const QString searchType = args[QStringLiteral("searchType")].toString(QStringLiteral("symbol"));
+    const int limit = qBound(1, args[QStringLiteral("limit")].toInt(20), 200);
+
     if (query.isEmpty()) {
         return makeError(i18n("Search query is required"));
     }
-    
-    // Trigger indexing if not already done
+
+    if (searchType != QLatin1String("symbol")
+        && searchType != QLatin1String("content")
+        && searchType != QLatin1String("file")) {
+        return makeError(i18n("Invalid searchType: %1", searchType));
+    }
+
     if (!m_indexer->isIndexing() && m_indexer->symbolCount() == 0) {
         m_indexer->startIndexing();
         QJsonObject result;
-        result["message"] = i18n("Starting codebase indexing. Please try again in a moment.");
-        result["indexing"] = true;
+        result[QStringLiteral("message")] = i18n("Starting codebase indexing. Please try again in a moment.");
+        result[QStringLiteral("indexing")] = true;
         return makeSuccess(result);
     }
-    
+
     QVector<CodeSnippet> results;
-    
-    if (searchType == "symbol") {
+
+    if (searchType == QLatin1String("symbol")) {
         results = m_indexer->searchSymbols(query);
-    } else if (searchType == "content") {
+    } else if (searchType == QLatin1String("content")) {
         results = m_indexer->searchContent(query);
-    } else if (searchType == "file") {
-        QVector<QString> files = m_indexer->listFiles();
-        QString lowerQuery = query.toLower();
+    } else if (searchType == QLatin1String("file")) {
+        const QVector<QString> files = m_indexer->listFiles();
         for (const QString &file : files) {
-            if (file.contains(lowerQuery, Qt::CaseInsensitive)) {
+            if (file.contains(query, Qt::CaseInsensitive)) {
                 CodeSnippet snippet;
                 snippet.filePath = file;
                 snippet.lineNumber = 0;
@@ -115,26 +120,28 @@ QJsonObject CodebaseSearchTool::execute(const QJsonObject &args)
             }
         }
     }
-    
+
     if (results.size() > limit) {
         results.resize(limit);
     }
-    
+
     QJsonArray jsonResults;
     for (const CodeSnippet &snippet : results) {
         QJsonObject obj;
-        obj["filePath"] = snippet.filePath;
-        obj["lineNumber"] = snippet.lineNumber;
-        obj["content"] = snippet.content;
-        obj["symbolName"] = snippet.symbolName;
-        obj["symbolType"] = snippet.symbolType;
+        obj[QStringLiteral("filePath")] = snippet.filePath;
+        obj[QStringLiteral("lineNumber")] = snippet.lineNumber;
+        obj[QStringLiteral("content")] = snippet.content;
+        obj[QStringLiteral("symbolName")] = snippet.symbolName;
+        obj[QStringLiteral("symbolType")] = snippet.symbolType;
         jsonResults.append(obj);
     }
-    
+
     QJsonObject result;
-    result["query"] = query;
-    result["searchType"] = searchType;
-    result["count"] = results.size();
-    result["results"] = jsonResults;
+    result[QStringLiteral("query")] = query;
+    result[QStringLiteral("searchType")] = searchType;
+    result[QStringLiteral("count")] = results.size();
+    result[QStringLiteral("results")] = jsonResults;
     return makeSuccess(result);
 }
+
+bool CodebaseSearchTool::requiresPermission() const {return true;}

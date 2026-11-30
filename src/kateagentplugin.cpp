@@ -36,6 +36,46 @@
 #include <QMainWindow>
 #include <QDebug>
 #include <QTimer>
+#include <QDir>
+#include <QFileInfo>
+#include <QMetaObject>
+#include <QObject>
+#include <QUrl>
+#include <KTextEditor/Application>
+#include <KTextEditor/Document>
+#include <KTextEditor/Editor>
+#include <KTextEditor/MainWindow>
+#include <KTextEditor/Plugin>
+#include <KTextEditor/View>
+
+static QString resolveKateProjectPath(KTextEditor::MainWindow *mainWindow)
+{
+    if (auto *app = KTextEditor::Editor::instance() ? KTextEditor::Editor::instance()->application() : nullptr) {
+    QObject *projectPlugin = app->plugin(QStringLiteral("kateprojectplugin"));
+    if (projectPlugin) {
+        QObject *activeProject = nullptr;
+        QMetaObject::invokeMethod(projectPlugin, "activeProject", Q_RETURN_ARG(QObject *, activeProject));
+        if (activeProject) {
+            const QString baseDir = activeProject->property("baseDir").toString();
+            if (!baseDir.isEmpty() && QDir(baseDir).exists()) {
+                return baseDir;
+            }
+        }
+    }
+}
+
+    if (mainWindow && mainWindow->activeView() && mainWindow->activeView()->document()) {
+        const QUrl url = mainWindow->activeView()->document()->url();
+        if (url.isLocalFile()) {
+            const QString dirPath = QFileInfo(url.toLocalFile()).absolutePath();
+            if (!dirPath.isEmpty()) {
+                return dirPath;
+            }
+        }
+    }
+
+    return QDir::currentPath();
+}
 
 K_PLUGIN_FACTORY_WITH_JSON(KateAgentPluginFactory, "kateagentplugin.json", registerPlugin<KateAgentPlugin>();)
 
@@ -225,6 +265,15 @@ QObject *KateAgentPlugin::createView(KTextEditor::MainWindow *mw)
     });
     
     m_agentLoop->setMainWindow(mw);
+
+    refreshProjectPath(mw);
+
+    if (mw) {
+        connect(mw, &KTextEditor::MainWindow::viewChanged,
+                this, [this, mw](KTextEditor::View *) {
+            refreshProjectPath(mw);
+        });
+    }
     
     return new AgentGuiClient(this, mw);
 }
@@ -249,5 +298,15 @@ void KateAgentPlugin::savePanelState()
     }
 }
 
+void KateAgentPlugin::refreshProjectPath(KTextEditor::MainWindow *mainWindow)
+{
+    if (!m_codebaseIndexer) {
+        return;
+    }
+    const QString path = resolveKateProjectPath(mainWindow);
+    if (!path.isEmpty() && path != m_codebaseIndexer->projectPath()) {
+        m_codebaseIndexer->setProjectPath(path);
+    }
+}
 #include "kateagentplugin.moc"
 

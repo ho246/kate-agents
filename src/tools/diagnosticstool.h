@@ -3,8 +3,9 @@
 
 #include "../toolregistry.h"
 #include <KLocalizedString>
-#include <KTextEditor/MainWindow>
 #include <KTextEditor/Document>
+#include <KTextEditor/MainWindow>
+#include <QPointer>
 
 class DiagnosticsTool : public AgentTool
 {
@@ -15,7 +16,7 @@ public:
 
     QString name() const override { return "diagnostics"; }
     QString description() const override {
-        return i18n("Get code errors and warnings - takes optional file path or checks entire project");
+        return i18n("Get code errors and warnings for an optional file path or open documents");
     }
 
     void setMainWindow(KTextEditor::MainWindow *mw) {
@@ -26,28 +27,32 @@ public:
         QJsonObject schema;
         schema["type"] = "object";
         QJsonObject properties;
-        
+
         QJsonObject filePathProp;
         filePathProp["type"] = "string";
-        filePathProp["description"] = i18n("Path to the file to get diagnostics for (optional, defaults to all open documents)");
+        filePathProp["description"] = i18n("Path to the file to get diagnostics for (optional, defaults to open documents)");
         properties["file_path"] = filePathProp;
-        
+
         schema["properties"] = properties;
         return schema;
     }
 
     QJsonObject execute(const QJsonObject &args) override {
-        Q_UNUSED(args)
-        return QJsonObject{
+        const QString filePath = args["file_path"].toString().trimmed();
+        QJsonObject response{
             {"error", i18n("Diagnostics API not available in this KTextEditor version")},
             {"success", false}
         };
+        if (!filePath.isEmpty()) {
+            response["file_path"] = filePath;
+        }
+        return response;
     }
 
     bool requiresPermission() const override { return false; }
 
 private:
-    KTextEditor::MainWindow *m_mainWindow = nullptr;
+    QPointer<KTextEditor::MainWindow> m_mainWindow;
 };
 
 #endif

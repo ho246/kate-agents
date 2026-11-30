@@ -1,8 +1,11 @@
 #include "batchededitstool.h"
-#include <QFile>
-#include <QTextStream>
 #include <QDir>
-#include <QDebug>
+#include <QFile>
+#include <QFileInfo>
+#include <QHash>
+#include <QSaveFile>
+#include <QStringConverter>
+#include <QTextStream>
 #include <KLocalizedString>
 
 BatchedEditTool::BatchedEditTool(QObject *parent)
@@ -12,12 +15,12 @@ BatchedEditTool::BatchedEditTool(QObject *parent)
 
 QString BatchedEditTool::name() const
 {
-    return "batched_edits";
+    return QStringLiteral("batched_edits");
 }
 
 QString BatchedEditTool::description() const
 {
-    return QObject::tr(
+    return i18n(
         "Apply multiple file edits in a single batch. "
         "Each edit specifies a file path, an old string to find, and a new string to replace it with. "
         "All edits are applied atomically - if any edit fails, none are applied. "
@@ -98,6 +101,36 @@ static QJsonObject makeSuccess(const QString &message, const QVector<QString> &f
     return obj;
 }
 
+namespace {
+bool applySingleEdit(QString &content, const QString &oldString, const QString &newString, int occurrence)
+{
+    if (occurrence < -1 || oldString.isEmpty()) {
+        return false;
+    }
+
+    if (occurrence == -1) {
+        if (!content.contains(oldString)) {
+            return false;
+        }
+        content.replace(oldString, newString);
+        return true;
+    }
+
+    int pos = content.indexOf(oldString);
+    int matchIndex = 0;
+    while (pos != -1) {
+        if (matchIndex == occurrence) {
+            content.replace(pos, oldString.size(), newString);
+            return true;
+        }
+        pos = content.indexOf(oldString, pos + qMax(1, oldString.size()));
+        ++matchIndex;
+    }
+
+    return false;
+}
+} // namespace
+
 QJsonObject BatchedEditTool::execute(const QJsonObject &args)
 {
     QJsonArray edits = args["edits"].toArray();
@@ -106,87 +139,91 @@ QJsonObject BatchedEditTool::execute(const QJsonObject &args)
         return makeError(i18n("No edits provided"));
     }
     
-    struct EditRequest {
-        QString filePath;
-        QString oldString;
-        QString newString;
-        int occurrence;
-        QString content;
+    struct FileState {
+        QString originalContent;
+        QString workingContent;
     };
-    
-    QVector<EditRequest> validatedEdits;
-    validatedEdits.reserve(edits.size());
-    
+
+    QHash<QString, FileState> fileStates;
+    QStringList fileOrder;
+
     for (const QJsonValue &editVal : edits) {
-        QJsonObject edit = editVal.toObject();
-        QString filePath = edit["file"].toString();
-        QString oldString = edit["oldString"].toString();
-        QString newString = edit["newString"].toString();
-        int occurrence = edit["occurrence"].toInt(0);
-        
+        if (!editVal.isObject()) {
+            return makeError(i18n("Invalid edit entry: expected an object"));
+        }
+
+        const QJsonObject edit = editVal.toObject();
+        const QString filePath = edit[QStringLiteral("file")].toString().trimmed();
+        const QString oldString = edit[QStringLiteral("oldString")].toString();
+        const QString newString = edit[QStringLiteral("newString")].toString();
+        const int occurrence = edit[QStringLiteral("occurrence")].toInt(0);
+
         if (filePath.isEmpty() || oldString.isEmpty()) {
             return makeError(i18n("Invalid edit: file and oldString are required"));
         }
-        
+
+        if (occurrence < -1) {
+            return makeError(i18n("Invalid occurrence index (%1) for %2", occurrence, filePath));
+        }
+
         QString fullPath = filePath;
         if (!QDir::isAbsolutePath(fullPath)) {
             fullPath = QDir::current().absoluteFilePath(filePath);
         }
-        
-        QFile file(fullPath);
-        if (!file.exists()) {
-            return makeError(i18n("File does not exist: %1", fullPath));
+        fullPath = QDir::cleanPath(fullPath);
+
+        const QFileInfo info(fullPath);
+        if (!info.exists() || !info.isFile()) {
+            return makeError(i18n("File does not exist or is not a regular file: %1", fullPath));
         }
-        
-        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            return makeError(i18n("Cannot read file: %1", fullPath));
-        }
-        
-        QString content = QString::fromUtf8(file.readAll());
-        file.close();
-        
-        if (!content.contains(oldString)) {
-            return makeError(i18n("Text not found in %1: %2", fullPath, oldString));
-        }
-        
-        validatedEdits.append({fullPath, oldString, newString, occurrence, content});
-    }
-    
-    QVector<QString> appliedFiles;
-    appliedFiles.reserve(validatedEdits.size());
-    
-    for (const EditRequest &edit : validatedEdits) {
-        QString newContent = edit.content;
-        
-        if (edit.occurrence == -1) {
-            newContent.replace(edit.oldString, edit.newString);
-        } else {
-            int pos = newContent.indexOf(edit.oldString);
-            int count = 0;
-            while (pos != -1 && count < edit.occurrence + 1) {
-                if (count == edit.occurrence) {
-                    newContent.replace(pos, edit.oldString.length(), edit.newString);
-                    break;
-                }
-                pos = newContent.indexOf(edit.oldString, pos + 1);
-                count++;
+
+        if (!fileStates.contains(fullPath)) {
+            QFile file(fullPath);
+            if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                return makeError(i18n("Cannot read file: %1", fullPath));
             }
+            QTextStream in(&file);
+            in.setEncoding(QStringConverter::Utf8);
+            const QString content = in.readAll();
+            file.close();
+
+            fileStates.insert(fullPath, FileState{content, content});
+            fileOrder.append(fullPath);
         }
-        
-        QFile file(edit.filePath);
-        if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-            return makeError(i18n("Cannot write to file: %1", edit.filePath));
+
+        FileState &state = fileStates[fullPath];
+        if (!applySingleEdit(state.workingContent, oldString, newString, occurrence)) {
+            return makeError(i18n("Could not apply edit (occurrence %1) for text in %2", occurrence, fullPath));
         }
-        
-        QTextStream out(&file);
-        out.setEncoding(QStringConverter::Utf8);
-        out << newContent;
-        file.close();
-        
-        appliedFiles.append(edit.filePath);
     }
-    
-    QString msg = i18n("Successfully applied %1 edits to %2 files", 
-                        validatedEdits.size(), appliedFiles.size());
-    return makeSuccess(msg, appliedFiles);
+
+    QStringList modifiedFiles;
+    for (const QString &path : fileOrder) {
+        const FileState &state = fileStates[path];
+        if (state.workingContent == state.originalContent) {
+            continue;
+        }
+
+        QSaveFile saveFile(path);
+        if (!saveFile.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            return makeError(i18n("Cannot open file for writing: %1", path));
+        }
+
+        QTextStream out(&saveFile);
+        out.setEncoding(QStringConverter::Utf8);
+        out << state.workingContent;
+        out.flush();
+
+        if (out.status() != QTextStream::Ok || !saveFile.commit()) {
+            return makeError(i18n("Failed to write to file: %1", path));
+        }
+
+        modifiedFiles.append(path);
+    }
+
+    const QString msg = i18n("Successfully applied %1 edits across %2 modified files",
+                             edits.size(), modifiedFiles.size());
+    return makeSuccess(msg, modifiedFiles);
 }
+
+bool BatchedEditTool::requiresPermission() const { return true; }

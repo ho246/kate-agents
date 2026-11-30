@@ -51,6 +51,8 @@ public slots:
     void savePanelState();
 
 private:
+    void refreshProjectPath(KTextEditor::MainWindow *mainWindow);
+
     LLMProvider *m_provider = nullptr;
     ToolRegistry *m_registry = nullptr;
     AgentLoop *m_agentLoop = nullptr;
@@ -62,7 +64,7 @@ private:
     AuditLogger *m_auditLogger = nullptr;
     ContextMenuHandler *m_contextMenuHandler = nullptr;
     QSet<KTextEditor::View*> m_installedViews;
-    
+
     friend class AgentConfigPage;
 };
 

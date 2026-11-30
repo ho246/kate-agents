@@ -9,6 +9,7 @@
 #include <QLabel>
 #include <QScrollBar>
 #include <QSplitter>
+#include <QStringList>
 
 class DiffPreviewDialog : public QDialog
 {
@@ -26,34 +27,34 @@ signals:
     void rejected();
 
 private slots:
-    void onScrollValueChanged(int value);
+    void onOriginalScrollChanged(int value);
+    void onModifiedScrollChanged(int value);
     void onAcceptClicked();
     void onRejectClicked();
     void onAcceptAllClicked();
 
 private:
     void setupUi();
-    void applyDiffFormatting(QTextEdit *edit, const QString &text, const QString &type);
-    QString computeSimpleDiff(const QString &original, const QString &modified);
+    void populateDiffViews();
     QString escapeHtml(const QString &text) const;
 
-    QString m_originalLines;
-    QString m_modifiedLines;
-    QString m_diffHtmlOriginal;
-    QString m_diffHtmlModified;
+    QString m_filePath;
+    QString m_originalText;
+    QString m_modifiedText;
 
-    QTextEdit *m_originalEdit;
-    QTextEdit *m_modifiedEdit;
-    QScrollBar *m_originalScroll;
-    QScrollBar *m_modifiedScroll;
+    QTextEdit *m_originalEdit = nullptr;
+    QTextEdit *m_modifiedEdit = nullptr;
+    QScrollBar *m_originalScroll = nullptr;
+    QScrollBar *m_modifiedScroll = nullptr;
 
-    QLabel *m_headerLabel;
-    QPushButton *m_acceptButton;
-    QPushButton *m_rejectButton;
-    QPushButton *m_acceptAllButton;
+    QLabel *m_headerLabel = nullptr;
+    QPushButton *m_acceptButton = nullptr;
+    QPushButton *m_rejectButton = nullptr;
+    QPushButton *m_acceptAllButton = nullptr;
 
-    QVBoxLayout *m_mainLayout;
-    QHBoxLayout *m_buttonsLayout;
+    QVBoxLayout *m_mainLayout = nullptr;
+    QHBoxLayout *m_buttonsLayout = nullptr;
+    bool m_syncingScroll = false;
 };
 
 #endif // DIFFPREVIEWDIALOG_H
