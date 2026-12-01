@@ -29,26 +29,37 @@ private slots:
         QVERIFY(schema.contains("properties"));
     }
 
+    // Read-only tool, so it does not prompt for permission (same policy as
+    // DiagnosticsTool).
     void testGrepToolRequiresPermission()
     {
         GrepTool tool;
         QVERIFY(tool.requiresPermission() == false);
     }
 
-    void testGrepToolExecuteEmptyPath()
+    // An empty path is not an error: GrepTool falls back to the current
+    // directory, as advertised by "default: ." in the parameter schema.
+    void testGrepToolExecuteEmptyPathDefaultsToCwd()
     {
         GrepTool tool;
-        QJsonObject args{{"path", ""}, {"pattern", "test"}};
-        QJsonObject result = tool.execute(args);
-        QVERIFY(result["success"] == false);
+        QJsonObject args{
+            {"path", ""},
+            {"pattern", "test"},
+            {"max_results", 1}  // bound the amount of work
+        };
+        const QJsonObject result = tool.execute(args);
+        QVERIFY(result["success"] == true);
+        QVERIFY(!result.contains("error"));
     }
 
     void testGrepToolExecuteEmptyPattern()
     {
         GrepTool tool;
-        QJsonObject args{{"path", "/test"}, {"pattern", ""}};
-        QJsonObject result = tool.execute(args);
+        // Use an existing path so the only reason to fail is the empty pattern.
+        QJsonObject args{{"path", "."}, {"pattern", ""}};
+        const QJsonObject result = tool.execute(args);
         QVERIFY(result["success"] == false);
+        QVERIFY(result.contains("error"));
     }
 
     void testGrepToolExecuteNotExists()

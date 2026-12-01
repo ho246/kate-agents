@@ -161,7 +161,10 @@ public:
         };
     }
 
-    bool requiresPermission() const override { return true; }
+    // Read-only: this tool matches text in files but never writes or executes
+    // anything. Like DiagnosticsTool it therefore does not prompt; every
+    // invocation is still recorded by the AuditLogger.
+    bool requiresPermission() const override { return false; }
 
 private:
     /**
