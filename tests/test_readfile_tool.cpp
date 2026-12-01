@@ -29,7 +29,7 @@ private slots:
     void testReadFileToolRequiresPermission()
     {
         ReadFileTool tool;
-        QVERIFY(tool.requiresPermission() == false);
+        QVERIFY(tool.requiresPermission() == true);
     }
 
     void testReadFileToolExecuteEmptyPath()

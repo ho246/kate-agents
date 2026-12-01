@@ -43,7 +43,7 @@ private slots:
     void testWebSearchToolRequiresPermission()
     {
         WebSearchTool tool;
-        QVERIFY(tool.requiresPermission() == false);
+        QVERIFY(tool.requiresPermission() == true);
     }
 
     void testWebSearchToolExecute()

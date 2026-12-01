@@ -69,7 +69,7 @@ private slots:
     void testFindPathToolRequiresPermission()
     {
         FindPathTool tool;
-        QVERIFY(tool.requiresPermission() == false);
+        QVERIFY(tool.requiresPermission() == true);
     }
 
     void testEditFileToolName()

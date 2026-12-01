@@ -95,7 +95,7 @@ private slots:
     void testToolsRequirePermission()
     {
         ReadFileTool readTool;
-        QVERIFY(readTool.requiresPermission() == false);
+        QVERIFY(readTool.requiresPermission() == true);
         
         GrepTool grepTool;
         QVERIFY(grepTool.requiresPermission() == false);

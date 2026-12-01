@@ -26,7 +26,7 @@ private slots:
     void testURLFetchToolRequiresPermission()
     {
         URLFetchTool tool;
-        QVERIFY(tool.requiresPermission() == false);
+        QVERIFY(tool.requiresPermission() == true);
     }
 
     void testDiagnosticsToolName()
