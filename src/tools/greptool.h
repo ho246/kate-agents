@@ -106,6 +106,11 @@ public:
                 continue;
             }
 
+            // Skip backup snapshots written by the edit/apply_diff tools.
+            if (isBackupFileName(fileInfo.fileName())) {
+                continue;
+            }
+
             const QString absolutePath = fileInfo.absoluteFilePath();
             const QString relPath = rootDir.relativeFilePath(absolutePath);
             bool skipFile = false;
@@ -157,6 +162,21 @@ public:
     }
 
     bool requiresPermission() const override { return true; }
+
+private:
+    /**
+     * Detect backup snapshots written by EditFileTool / ApplyDiffTool, which
+     * save a sibling copy named "<original>.bak.<timestamp>" before writing.
+     * Those are stale duplicates of files that are already in the tree, so
+     * searching them returns the same match twice under a misleading path and
+     * consumes the max_results budget. Bare "*.bak" files are skipped too.
+     */
+    static bool isBackupFileName(const QString &fileName)
+    {
+        static const QRegularExpression backupRe(
+            QStringLiteral("\\.bak(?:\\..*)?$"));
+        return backupRe.match(fileName).hasMatch();
+    }
 };
 
 #endif
