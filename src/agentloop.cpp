@@ -78,6 +78,87 @@ void AgentLoop::setSystemPrompt(const QString &prompt)
     m_systemPrompt = prompt;
 }
 
+void AgentLoop::setMaxIterations(int max)
+{
+    QMutexLocker locker(&m_iterationMutex);
+    m_maxIterations = max;
+}
+
+int AgentLoop::maxIterations()
+{
+    QMutexLocker locker(&m_iterationMutex);
+    return m_maxIterations;
+}
+
+int AgentLoop::currentIteration()
+{
+    QMutexLocker locker(&m_iterationMutex);
+    return m_currentIteration;
+}
+
+QString AgentLoop::budgetPromptChunk()
+{
+    // Snapshot both counters under one lock so the values can never be
+    // inconsistent (e.g. current > max) in the text handed to the model.
+    int current = 0;
+    int max = 0;
+    {
+        QMutexLocker locker(&m_iterationMutex);
+        current = m_currentIteration;
+        max = m_maxIterations;
+    }
+
+    // The callbacks check the limit before every tool batch, so `current` is
+    // the number of completed tool rounds and `remaining` is how many more are
+    // actually available.
+    const int remaining = qMax(0, max - current);
+
+    QString chunk;
+    chunk += QStringLiteral("[Tool Budget]\n");
+    chunk += QStringLiteral("Tool-call rounds used this turn: %1\n").arg(current);
+    chunk += QStringLiteral("Maximum tool-call rounds allowed: %1\n").arg(max);
+    chunk += QStringLiteral("Rounds remaining: %1\n").arg(remaining);
+
+    if (remaining <= 0) {
+        chunk += QStringLiteral("WARNING: The budget is exhausted. The next assistant message "
+                                "MUST be a final answer with no tool calls.\n");
+    } else if (remaining <= 2) {
+        chunk += QStringLiteral("WARNING: The budget is almost exhausted. Wrap up now: finish the "
+                                "pending work, summarize what was done, and do not start new "
+                                "investigations.\n");
+    } else if (remaining <= qMax(1, max / 4)) {
+        chunk += QStringLiteral("NOTE: You are using the last quarter of the budget. Prioritize "
+                                "finishing the task over exploring further.\n");
+    }
+
+    chunk += QStringLiteral("Plan your work so it fits in the remaining rounds; if the task cannot "
+                            "be completed within them, say so explicitly and report the unfinished "
+                            "parts instead of silently running out of rounds.");
+
+    return chunk;
+}
+
+void AgentLoop::appendSystemContext(const QString &heading, const QString &chunk)
+{
+    if (chunk.isEmpty()) {
+        return;
+    }
+
+    // Synthesize a system message only when the request has none yet, so that a
+    // real profile prompt is never replaced by a context placeholder.
+    if (m_currentRequest.empty() || m_currentRequest[0].role != "system") {
+        LLMMessage systemMsg;
+        systemMsg.role = "system";
+        m_currentRequest.insert(m_currentRequest.begin(), systemMsg);
+    }
+
+    QString &content = m_currentRequest[0].content;
+    if (!content.isEmpty()) {
+        content += QStringLiteral("\n\n");
+    }
+    content += heading + QStringLiteral("\n") + chunk;
+}
+
 ConversationThread AgentLoop::buildThread(const QString &id, const QString &title) const
 {
     ConversationThread thread;
@@ -244,11 +325,14 @@ void AgentLoop::callLLMInternal(const QString &threadId, const QString &model)
             }
             // Check for tool calls
             if (!final.toolCalls.empty()) {
-                // Check iteration limit using m_currentIteration
+                // Check the iteration limit. Read the cap under the same lock the
+                // counter lives behind, since the UI may lower it mid-turn.
+                int limit = 0;
                 {
                     QMutexLocker locker(&m_iterationMutex);
-                    if (m_currentIteration >= m_maxIterations) {
-                        emit error(QString("Max iterations (%1) reached").arg(m_maxIterations));
+                    limit = m_maxIterations;
+                    if (m_currentIteration >= limit) {
+                        emit error(QString("Max iterations (%1) reached").arg(limit));
                         m_isRunning = false;
                         emit runningChanged(false);
                         emit turnCompleted(threadId);
@@ -266,8 +350,9 @@ void AgentLoop::callLLMInternal(const QString &threadId, const QString &model)
                     QMutexLocker locker(&m_iterationMutex);
                     m_currentIteration++;
                     nextIteration = m_currentIteration;
+                    limit = m_maxIterations;
                 }
-                if (nextIteration < m_maxIterations) {
+                if (nextIteration < limit) {
                     // Continue the loop iteratively - call LLM again after tools complete
                     callLLMInternal(threadId, model);
                 } else {
@@ -276,7 +361,7 @@ void AgentLoop::callLLMInternal(const QString &threadId, const QString &model)
                          m_currentIteration = 0;
                     }
                     m_isRunning = false;
-                    emit error(QString("Max iterations (%1) reached").arg(m_maxIterations));
+                    emit error(QString("Max iterations (%1) reached").arg(limit));
                     emit runningChanged(false);
                     emit turnCompleted(threadId);
                 }
@@ -407,18 +492,14 @@ void AgentLoop::buildRequest(const QString &threadId)
         ctx.capture(m_mainWindow);
         const QString contextChunk = ctx.toSystemPromptChunk();
         if (!contextChunk.isEmpty()) {
-            // Only synthesize a placeholder when the thread genuinely has no
-            // system prompt. Otherwise append to the real one so the profile
-            // instructions survive.
-            if (m_currentRequest.empty() || m_currentRequest[0].role != "system") {
-                LLMMessage systemMsg;
-                systemMsg.role = "system";
-                systemMsg.content = "Editor context injected below.";
-                m_currentRequest.insert(m_currentRequest.begin(), systemMsg);
-            }
-            m_currentRequest[0].content += "\n\n# Current Editor Context:\n" + contextChunk;
+            appendSystemContext(QStringLiteral("# Current Editor Context:"), contextChunk);
         }
     }
+
+    // Inject the tool-call budget so the model can gauge how much room it has
+    // left. This is rebuilt on every LLM round-trip, so the numbers stay fresh
+    // for each iteration without ever being written into the stored thread.
+    appendSystemContext(QStringLiteral("# Iteration Budget:"), budgetPromptChunk());
 
     for (size_t i = startIndex; i < totalMessages; ++i) {
         // messages[0] is the system prompt, already pushed above; don't duplicate it.

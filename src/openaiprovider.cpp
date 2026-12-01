@@ -20,19 +20,6 @@
 #include <KSharedConfig>
 #include <map>
 
-static void logRawSseData(const QByteArray &rawPayload)
-{
-    QFile file(QDir::temp().filePath(QStringLiteral("kate_agent_sse.log")));
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
-        return;
-    }
-
-    QTextStream out(&file);
-    out << QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)
-        << " | "
-        << QString::fromUtf8(rawPayload)
-        << '\n';
-}
 
 OpenAIProvider::OpenAIProvider(const QString &baseUrl, const QString &apiKey, QObject *parent)
     : LLMProvider(parent)
@@ -267,7 +254,6 @@ void OpenAIProvider::chatStream(
 
             if (line.startsWith("data: ")) {
                 QByteArray jsonData = line.mid(6);
-                // logRawSseData(jsonData);
                 if (jsonData.trimmed() == "[DONE]") continue;
 
                 QJsonParseError parseError;

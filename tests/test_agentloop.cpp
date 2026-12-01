@@ -18,6 +18,17 @@ public:
 
     bool simulateToolCall = false;
     ToolCall mockToolCall;
+    int toolCallBudget = 0;   // number of chatStream calls that still return a tool call
+
+    std::vector<std::vector<LLMMessage>> capturedRequests;
+
+    static QString systemTextOf(const std::vector<LLMMessage> &msgs)
+    {
+        if (!msgs.empty() && msgs[0].role == "system") {
+            return msgs[0].content;
+        }
+        return QString();
+    }
 
     QFuture<LLMResponse> chat(const std::vector<LLMMessage> &,
                                const std::vector<ToolDefinition> &,
@@ -29,7 +40,7 @@ public:
         return p->future();
     }
 
-    void chatStream(const std::vector<LLMMessage> &,
+    void chatStream(const std::vector<LLMMessage> &messages,
                     const std::vector<ToolDefinition> &,
                     const QString &,
                     std::function<void(const QString &)>,
@@ -37,9 +48,11 @@ public:
                     std::function<void(const QString &)>,
                     std::function<void(const QString &)> = nullptr) override
     {
+        capturedRequests.push_back(messages);
         if (onDone) {
             LLMResponse resp;
-            if (simulateToolCall) {
+            if (simulateToolCall && toolCallBudget > 0) {
+                --toolCallBudget;
                 resp.toolCalls.push_back(mockToolCall);
             } else {
                 resp.content = QStringLiteral("mock");
@@ -420,6 +433,119 @@ private slots:
         auto &messages = threads[threadId].messages;
         QVERIFY(messages.size() > 0);
         QVERIFY2(messages[0].thinking == "Let me think about this...", "Thinking should be stored in message");
+    }
+
+    // The budget is injected into the system prompt on the very first request
+    // (iteration 0) so the model knows its ceiling before calling any tool.
+    void testBudgetInjectedIntoFirstRequest()
+    {
+        MockLLMProvider provider;
+        ToolRegistry registry;
+        AgentLoop loop(&provider, &registry);
+        loop.setMaxIterations(7);
+
+        ConversationThread thread = loop.createThread();
+        loop.addUserMessage(thread.id, QStringLiteral("hi"));
+        loop.executeTurn(thread.id);
+
+        QCOMPARE(provider.capturedRequests.size(), size_t(1));
+        const QString sys = MockLLMProvider::systemTextOf(provider.capturedRequests[0]);
+        QVERIFY2(sys.contains(QStringLiteral("Tool-call rounds used this turn: 0")), qPrintable(sys));
+        QVERIFY2(sys.contains(QStringLiteral("Maximum tool-call rounds allowed: 7")), qPrintable(sys));
+        QVERIFY2(sys.contains(QStringLiteral("Rounds remaining: 7")), qPrintable(sys));
+    }
+
+    // The counter must be re-injected fresh on every round-trip, otherwise the
+    // model never learns that its budget is shrinking.
+    void testBudgetRefreshedEachIteration()
+    {
+        MockLLMProvider provider;
+        ToolRegistry registry;
+        AgentLoop loop(&provider, &registry);
+        loop.setMaxIterations(5);
+        loop.setSystemPrompt(QStringLiteral("BASE PROMPT"));
+
+        provider.simulateToolCall = true;
+        provider.toolCallBudget = 3;
+        provider.mockToolCall.id = QStringLiteral("call_1");
+        provider.mockToolCall.name = QStringLiteral("definitely_not_a_real_tool");
+        provider.mockToolCall.arguments = QJsonObject{};
+
+        ConversationThread thread = loop.createThread();
+        loop.addUserMessage(thread.id, QStringLiteral("hi"));
+        loop.executeTurn(thread.id);
+
+        // 3 tool iterations + 1 final answer = 4 requests, each with its own numbers.
+        QCOMPARE(provider.capturedRequests.size(), size_t(4));
+        const QList<int> expectedUsed{0, 1, 2, 3};
+        for (int i = 0; i < 4; ++i) {
+            const QString sys = MockLLMProvider::systemTextOf(provider.capturedRequests[size_t(i)]);
+            QVERIFY2(sys.contains(QStringLiteral("Tool-call rounds used this turn: %1").arg(expectedUsed[i])),
+                     qPrintable(sys));
+            QVERIFY2(sys.contains(QStringLiteral("Rounds remaining: %1").arg(5 - expectedUsed[i])),
+                     qPrintable(sys));
+            // The profile prompt must survive alongside the injected budget.
+            QVERIFY2(sys.contains(QStringLiteral("BASE PROMPT")), qPrintable(sys));
+        }
+    }
+
+    // Description of behavior when the budget runs out: the model is told the
+    // round after the cap is hit to stop calling tools.
+    void testBudgetWarningWhenExhausted()
+    {
+        MockLLMProvider provider;
+        ToolRegistry registry;
+        AgentLoop loop(&provider, &registry);
+        loop.setMaxIterations(2);
+
+        provider.simulateToolCall = true;
+        provider.toolCallBudget = 2;
+        provider.mockToolCall.id = QStringLiteral("call_1");
+        provider.mockToolCall.name = QStringLiteral("definitely_not_a_real_tool");
+
+        ConversationThread thread = loop.createThread();
+        loop.addUserMessage(thread.id, QStringLiteral("hi"));
+
+        QSignalSpy errorSpy(&loop, &AgentLoop::error);
+        loop.executeTurn(thread.id);
+
+        // Two tool rounds were allowed, then the cap fired.
+        QCOMPARE(errorSpy.count(), 1);
+        QVERIFY(errorSpy.first().first().toString().contains(QStringLiteral("Max iterations (2)")));
+    }
+
+    // The budget must never leak into the persisted thread history.
+    void testBudgetNotPersistedInThread()
+    {
+        MockLLMProvider provider;
+        ToolRegistry registry;
+        AgentLoop loop(&provider, &registry);
+        loop.setMaxIterations(9);
+        loop.setSystemPrompt(QStringLiteral("BASE PROMPT"));
+
+        ConversationThread thread = loop.createThread();
+        loop.addUserMessage(thread.id, QStringLiteral("hi"));
+        loop.executeTurn(thread.id);
+
+        auto &threads = loop.getThreads();
+        QVERIFY(threads.contains(thread.id));
+        const auto &stored = threads[thread.id].messages;
+        QVERIFY(!stored.empty());
+        QCOMPARE(stored[0].content, QStringLiteral("BASE PROMPT"));
+        QVERIFY2(!stored[0].content.contains(QStringLiteral("Rounds remaining")),
+                 qPrintable(stored[0].content));
+    }
+
+    // Accessors must report the live values used by the loop.
+    void testIterationAccessors()
+    {
+        MockLLMProvider provider;
+        ToolRegistry registry;
+        AgentLoop loop(&provider, &registry);
+
+        loop.setMaxIterations(12);
+        QCOMPARE(loop.maxIterations(), 12);
+        QCOMPARE(loop.currentIteration(), 0);
     }
 };
 

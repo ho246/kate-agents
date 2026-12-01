@@ -40,7 +40,9 @@ public:
     void executeTurn(const QString &threadId, const QString &model = QString());
 
     void setSystemPrompt(const QString &prompt);
-    void setMaxIterations(int max) { m_maxIterations = max; }
+    void setMaxIterations(int max);
+    int maxIterations();
+    int currentIteration();
     void setAuditLogger(AuditLogger *logger) { if (m_registry) m_registry->setAuditLogger(logger); }
 
     bool isRunning() const { return m_isRunning.load(); }
@@ -72,6 +74,8 @@ public:
 
 private:
     void buildRequest(const QString &threadId);
+    QString budgetPromptChunk();
+    void appendSystemContext(const QString &heading, const QString &chunk);
     void handleToolCalls(const std::vector<ToolCall> &toolCalls, const QString &threadId);
     void addToolResult(const QString &threadId, const QString &toolCallId, const QString &toolName, const QJsonObject &result);
     void callLLMInternal(const QString &threadId, const QString &model);
