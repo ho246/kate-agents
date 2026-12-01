@@ -100,7 +100,13 @@ public:
                         QDir::Files | QDir::Readable,
                         QDirIterator::Subdirectories);
 
-        while (it.hasNext() && count < maxResults) {
+        // Set when a match is found beyond maxResults, i.e. the result set below
+        // is definitely incomplete. Scanning one match past the cap (rather
+        // than assuming "count == maxResults means truncated") means an exactly
+        // full result set reports truncated=false, which callers can trust.
+        bool truncated = false;
+
+        while (it.hasNext()) {
             const QFileInfo fileInfo(it.next());
             if (fileInfo.size() > kMaxFileBytes) {
                 continue;
@@ -134,31 +140,50 @@ public:
             QTextStream in(&file);
             in.setEncoding(QStringConverter::Utf8);
             int lineNum = 0;
-            while (!in.atEnd() && count < maxResults) {
+            while (!in.atEnd()) {
                 lineNum++;
                 QString line = in.readLine(kMaxLineChars);
                 if (line.contains(QChar::Null)) {
                     break; // Skip binary-like files
                 }
                 const QRegularExpressionMatch match = regex.match(line);
-                if (match.hasMatch()) {
-                    results.append(QJsonObject{
-                        {"file", absolutePath},
-                        {"line", lineNum},
-                        {"content", line},
-                        {"match", match.captured(0)}
-                    });
-                    count++;
+                if (!match.hasMatch()) {
+                    continue;
                 }
+                if (count >= maxResults) {
+                    // Found one more hit than we were allowed to return.
+                    truncated = true;
+                    break;
+                }
+                results.append(QJsonObject{
+                    {"file", absolutePath},
+                    {"line", lineNum},
+                    {"content", line},
+                    {"match", match.captured(0)}
+                });
+                count++;
             }
             file.close();
+
+            if (truncated) {
+                break;
+            }
         }
 
-        return QJsonObject{
+        QJsonObject result{
             {"success", true},
             {"results", results},
-            {"count", count}
+            {"count", count},
+            {"truncated", truncated}
         };
+        if (truncated) {
+            result["limit"] = maxResults;
+            result["message"] = i18n(
+                "Showing the first %1 matches; more matches exist. "
+                "Narrow the pattern, pass a more specific path, or raise max_results.",
+                maxResults);
+        }
+        return result;
     }
 
     // Read-only: this tool matches text in files but never writes or executes

@@ -106,6 +106,64 @@ private slots:
         QVERIFY(found.endsWith(QStringLiteral("code.cpp")));
         QVERIFY(!found.contains(QStringLiteral(".bak")));
     }
+
+    // Exactly maxResults matches available: the result set is complete, so the
+    // flag must stay false. This is why the tool scans one match past the cap
+    // instead of inferring truncation from count == max_results.
+    void testGrepToolNotTruncatedWhenExactlyAtLimit()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const QString needle = QStringLiteral("NEEDLE_MARKER");
+        for (int i = 0; i < 3; ++i) {
+            QFile f(dir.filePath(QStringLiteral("f%1.txt").arg(i)));
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+            f.write(needle.toUtf8() + '\n');
+            f.close();
+        }
+
+        GrepTool tool;
+        const QJsonObject result = tool.execute(QJsonObject{
+            {"path", dir.path()},
+            {"pattern", needle},
+            {"max_results", 3}
+        });
+
+        QVERIFY(result["success"] == true);
+        QCOMPARE(result["count"].toInt(), 3);
+        QCOMPARE(result["results"].toArray().size(), 3);
+        QVERIFY(result["truncated"].toBool() == false);
+        QVERIFY(!result.contains("message"));
+    }
+
+    void testGrepToolReportsTruncation()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const QString needle = QStringLiteral("NEEDLE_MARKER");
+        for (int i = 0; i < 3; ++i) {
+            QFile f(dir.filePath(QStringLiteral("f%1.txt").arg(i)));
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+            f.write(needle.toUtf8() + '\n');
+            f.close();
+        }
+
+        GrepTool tool;
+        const QJsonObject result = tool.execute(QJsonObject{
+            {"path", dir.path()},
+            {"pattern", needle},
+            {"max_results", 2}
+        });
+
+        QVERIFY(result["success"] == true);
+        QCOMPARE(result["count"].toInt(), 2);
+        QCOMPARE(result["results"].toArray().size(), 2);
+        QVERIFY(result["truncated"].toBool() == true);
+        QCOMPARE(result["limit"].toInt(), 2);
+        QVERIFY(!result["message"].toString().isEmpty());
+    }
 };
 
 QTEST_MAIN(TestGrepTool)
