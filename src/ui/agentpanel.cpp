@@ -92,10 +92,10 @@ void AgentPanel::setupUi()
     newChatLayout->addWidget(newChatBtn);
     
     mainLayout->addWidget(newChatWidget);
-    mainLayout->addWidget(m_tabs, 1);
+    mainLayout->addWidget(m_tabs, 4);
     
     m_inputBar = new InputBar(this);
-    mainLayout->addWidget(m_inputBar, 0);
+    mainLayout->addWidget(m_inputBar, 1);
     
     if (m_agent) {
         m_inputBar->setAgentLoop(m_agent);

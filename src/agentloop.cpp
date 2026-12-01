@@ -302,7 +302,10 @@ void AgentLoop::callLLMInternal(const QString &threadId, const QString &model)
             emit error(QString("LLM streaming error: %1").arg(errMsg));
             m_isRunning = false;
             emit runningChanged(false);
-            m_currentIteration = 0; // Reset for next turn
+            {
+                QMutexLocker locker(&m_iterationMutex);
+                m_currentIteration = 0; // Reset for next turn
+            }
         },
         // thinking output
         [this, threadId](const QString &thinking) {
@@ -340,8 +343,8 @@ void AgentLoop::saveAllThreads()
 
 void AgentLoop::buildRequest(const QString &threadId)
 {
-    // Token-based context window: ~4 chars per token, target ~4000 tokens (16000 chars)
-    constexpr int maxTokens = 4000;
+    // Token-based context window: ~4 chars per token, target ~256000 tokens (~1mio chars)
+    constexpr int maxTokens = 256000;
     constexpr int charsPerToken = 4;
     constexpr int maxChars = maxTokens * charsPerToken;
     constexpr size_t minMessagesToKeep = 10;
@@ -389,32 +392,39 @@ void AgentLoop::buildRequest(const QString &threadId)
     }
 
     m_currentRequest.clear();
-    
+
+    // Always seed the request with the thread's real system prompt FIRST.
+    // It must never be subject to the history-truncation index math below,
+    // otherwise a short-but-over-budget thread silently loses its profile
+    // instructions (e.g. the read-only guard of AgentProfile::Ask).
+    if (hasSystemPrompt) {
+        m_currentRequest.push_back(thread.messages[0]);
+    }
+
     // Inject EditorContext as system message if file is open and window is valid
     if (m_mainWindow != nullptr) {
         EditorContext ctx;
         ctx.capture(m_mainWindow);
-        QString contextChunk = ctx.toSystemPromptChunk();
+        const QString contextChunk = ctx.toSystemPromptChunk();
         if (!contextChunk.isEmpty()) {
-            // Ensure system prompt exists
-            bool hasSystem = m_currentRequest.empty() || m_currentRequest[0].role != "system";
-            if (hasSystem) {
+            // Only synthesize a placeholder when the thread genuinely has no
+            // system prompt. Otherwise append to the real one so the profile
+            // instructions survive.
+            if (m_currentRequest.empty() || m_currentRequest[0].role != "system") {
                 LLMMessage systemMsg;
                 systemMsg.role = "system";
                 systemMsg.content = "Editor context injected below.";
                 m_currentRequest.insert(m_currentRequest.begin(), systemMsg);
             }
-            // Find system prompt and inject context after it
-            for (auto &msg : m_currentRequest) {
-                if (msg.role == "system") {
-                    msg.content += "\n\n# Current Editor Context:\n" + contextChunk;
-                    break;
-                }
-            }
+            m_currentRequest[0].content += "\n\n# Current Editor Context:\n" + contextChunk;
         }
     }
-    
+
     for (size_t i = startIndex; i < totalMessages; ++i) {
+        // messages[0] is the system prompt, already pushed above; don't duplicate it.
+        if (hasSystemPrompt && i == 0) {
+            continue;
+        }
         m_currentRequest.push_back(thread.messages[i]);
     }
 
@@ -448,19 +458,14 @@ void AgentLoop::handleToolCalls(const std::vector<ToolCall> &toolCalls, const QS
         indexedResults.append(qMakePair(toolCallId, result));
     }
     
-    // Add results to thread
-    {
-//        QMutexLocker locker(&m_threadsMutex);
-        if (!m_threads.contains(threadId)) {
-            emit error(i18n("Thread not found: %1").arg(threadId));
-            return;
-        }
-        
-        for (int i = 0; i < indexedResults.size(); ++i) {
-            const auto &item = indexedResults[i];
-            emit toolCallCompleted(item.first, item.second);
-            addToolResult(threadId, item.first, "", item.second);
-        }
+    // Add results to thread.
+    // NOTE: do NOT hold m_threadsMutex here - addToolResult() acquires it itself
+    // and m_threadsMutex is a plain (non-recursive) QMutex, so locking here would
+    // deadlock. addToolResult() also performs its own existence check.
+    for (int i = 0; i < indexedResults.size(); ++i) {
+        const auto &item = indexedResults[i];
+        emit toolCallCompleted(item.first, item.second);
+        addToolResult(threadId, item.first, "", item.second);
     }
 }
 void AgentLoop::addToolResult(const QString &threadId, const QString &toolCallId, const QString &toolName, const QJsonObject &result)

@@ -86,7 +86,7 @@ private:
     ThreadStorage *m_threadStorage = nullptr;
     KTextEditor::MainWindow *m_mainWindow = nullptr;
     QString m_systemPrompt;
-    int m_maxIterations = 20;
+    int m_maxIterations = 40;
     int m_currentIteration = 0;
     std::atomic<bool> m_isRunning{false};
     QString m_currentThreadId;
