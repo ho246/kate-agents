@@ -207,17 +207,17 @@ KateAgentPlugin::KateAgentPlugin(QObject *parent, const QVariantList &) : KTextE
     
     // Register all tools
     m_registry->registerTool(new ReadFileTool(this));
-    m_registry->registerTool(new EditFileTool(this));
+    m_registry->registerTool(new EditFileTool(this, m_sandbox));
     m_registry->registerTool(new GrepTool(this));
-    m_registry->registerTool(new TerminalTool(this));
+    m_registry->registerTool(new TerminalTool(this, m_sandbox));
     m_registry->registerTool(new WebSearchTool(this));
     m_registry->registerTool(new URLFetchTool(this));
     m_registry->registerTool(new DiagnosticsTool(this));
     m_registry->registerTool(new FindPathTool(this));
     m_registry->registerTool(new ListDirectoryTool(this));
     m_registry->registerTool(new CreateDirectoryTool(this));
-    m_registry->registerTool(new ApplyDiffTool(this));
-    m_registry->registerTool(new BatchedEditTool(this));
+    m_registry->registerTool(new ApplyDiffTool(this, m_sandbox));
+    m_registry->registerTool(new BatchedEditTool(this, m_sandbox));
     m_registry->registerTool(new CodebaseSearchTool(m_codebaseIndexer, this));
     
     // Register custom tools
