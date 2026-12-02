@@ -6,6 +6,7 @@
 #include "configmanager.h"
 #include "permissionmanager.h"
 #include "contextMenuHandler.h"
+#include "projectsandbox.h"
 #include "ui/agentpanel.h"
 #include "ui/agentconfigpage.h"
 #include "tools/readfiletool.h"
@@ -200,6 +201,9 @@ KateAgentPlugin::KateAgentPlugin(QObject *parent, const QVariantList &) : KTextE
     
     // Load custom tools
     m_customToolManager->loadCustomTools();
+
+    //Initialize Path Sandbox
+    m_sandbox = new ProjectSandbox(this);
     
     // Register all tools
     m_registry->registerTool(new ReadFileTool(this));
@@ -265,6 +269,7 @@ QObject *KateAgentPlugin::createView(KTextEditor::MainWindow *mw)
     });
     
     m_agentLoop->setMainWindow(mw);
+    m_sandbox->setMainWindow(mw);
 
     refreshProjectPath(mw);
 

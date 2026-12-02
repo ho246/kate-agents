@@ -20,7 +20,7 @@ An AI coding assistant for [Kate](https://kate-editor.org/) — chat with any Op
 - Model selection dropdown to switch between different AI models
 - Agent profiles: **Write** (code changes), **Ask** (questions/debugging), **Minimal** (concise)
 - Configurable system prompt per profile
-- Keyboard shortcuts: `Ctrl+Enter` to send message, `Enter` for new line
+- Keyboard shortcuts: `Enter` to send message, `Shift+Enter` for a new line
 
 ### 🔧 Tool Execution (13 Tools)
 The AI executes tools automatically based on your request. Tools requiring permission prompt before running:
@@ -162,7 +162,7 @@ sudo ./scripts/uninstall.sh
 1. Type your request in the input field
 2. Use `@` to include specific files from the project
 3. Select the profile (Write/Ask/Minimal)
-4. Send with `Enter` (or `Ctrl+Enter` for new line)
+4. Send with `Enter` (or `Shift+Enter` for a new line)
 
 The agent responds inline and can call tools automatically — reading files, running searches, modifying code with your approval, fetching web content, and executing safe terminal commands.
 

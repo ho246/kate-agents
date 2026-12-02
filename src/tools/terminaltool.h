@@ -4,6 +4,7 @@
 #include <KLocalizedString>
 
 #include "../toolregistry.h"
+#include "../projectsandbox.h"
 #include <KLocalizedString>
 #include <QProcess>
 #include <QTimer>
@@ -72,8 +73,10 @@ private:
         return blockedCommands().contains(firstWord);
     }
 
+    ProjectSandbox *m_sandbox;
+
 public:
-    explicit TerminalTool(QObject *parent = nullptr) : AgentTool(parent) {}
+    explicit TerminalTool(QObject *parent = nullptr, ProjectSandbox *sandbox = nullptr) : AgentTool(parent), m_sandbox(sandbox) {}
 
     QString name() const override { return "terminal"; }
     QString description() const override {
@@ -117,9 +120,18 @@ public:
                 {"success", false}
             };
         }
+
+        QString resolvedWorkingDir;
+        if (!m_sandbox->resolveExistingPath(workingDir, &resolvedWorkingDir)) {
+            return QJsonObject{
+                {"error", i18n("Path is outside the project directory: %1", workingDir)},
+                {"success", false}
+            };
+        }
+
         
         QProcess process;
-        process.setWorkingDirectory(workingDir);
+        process.setWorkingDirectory(resolvedWorkingDir);
         
         QEventLoop loop;
         QTimer timeoutTimer;

@@ -8,8 +8,8 @@
 #include <QTextStream>
 #include <KLocalizedString>
 
-BatchedEditTool::BatchedEditTool(QObject *parent)
-    : AgentTool(parent)
+BatchedEditTool::BatchedEditTool(QObject *parent, ProjectSandbox *sandbox)
+    : AgentTool(parent), m_sandbox(sandbox)
 {
 }
 
@@ -166,11 +166,17 @@ QJsonObject BatchedEditTool::execute(const QJsonObject &args)
             return makeError(i18n("Invalid occurrence index (%1) for %2", occurrence, filePath));
         }
 
-        QString fullPath = filePath;
-        if (!QDir::isAbsolutePath(fullPath)) {
-            fullPath = QDir::current().absoluteFilePath(filePath);
+        QString fullPath;
+        if (!m_sandbox->resolveExistingPath(filePath, &fullPath)) {
+            return QJsonObject{
+                {"error", i18n("Path is outside the project directory: %1", filePath)},
+                {"success", false}
+            };
         }
-        fullPath = QDir::cleanPath(fullPath);
+        // if (!QDir::isAbsolutePath(fullPath)) {
+        //     fullPath = QDir::current().absoluteFilePath(filePath);
+        // }
+        // fullPath = QDir::cleanPath(fullPath);
 
         const QFileInfo info(fullPath);
         if (!info.exists() || !info.isFile()) {

@@ -3,6 +3,7 @@
 
 #include "../toolregistry.h"
 #include "../ui/diffpreviewdialog.h"
+#include "../projectsandbox.h"
 #include <KLocalizedString>
 #include <QApplication>
 #include <QDateTime>
@@ -20,8 +21,10 @@ class ApplyDiffTool : public AgentTool
 {
     Q_OBJECT
 
+    ProjectSandbox *m_sandbox;
+
 public:
-    explicit ApplyDiffTool(QObject *parent = nullptr) : AgentTool(parent) {}
+    explicit ApplyDiffTool(QObject *parent = nullptr, ProjectSandbox *sandbox = nullptr) : AgentTool(parent), m_sandbox(sandbox) {}
 
     QString name() const override { return "apply_diff"; }
     QString description() const override {
@@ -62,6 +65,15 @@ public:
             };
         }
 
+
+        QString resolvedPath;
+        if (!m_sandbox->resolveExistingPath(path, &resolvedPath)) {
+            return QJsonObject{
+                {"error", i18n("Path is outside the project directory: %1", path)},
+                {"success", false}
+            };
+        }
+
         if (diff.trimmed().isEmpty() || diff.toUtf8().size() > kMaxDiffBytes) {
             return QJsonObject{
                 {"error", i18n("Diff content is missing or exceeds maximum size")},
@@ -69,25 +81,25 @@ public:
             };
         }
 
-        const QFileInfo info(path);
+        const QFileInfo info(resolvedPath);
         if (!info.exists() || !info.isFile()) {
             return QJsonObject{
-                {"error", i18n("File does not exist or is not a regular file: %1", path)},
+                {"error", i18n("File does not exist or is not a regular file: %1", resolvedPath)},
                 {"success", false}
             };
         }
 
         if (info.size() > kMaxFileBytes) {
             return QJsonObject{
-                {"error", i18n("File exceeds maximum patchable size (%1 bytes): %2", kMaxFileBytes, path)},
+                {"error", i18n("File exceeds maximum patchable size (%1 bytes): %2", kMaxFileBytes, resolvedPath)},
                 {"success", false}
             };
         }
 
-        QFile file(path);
+        QFile file(resolvedPath);
         if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
             return QJsonObject{
-                {"error", i18n("Cannot read file (%1): %2", file.errorString(), path)},
+                {"error", i18n("Cannot read file (%1): %2", file.errorString(), resolvedPath)},
                 {"success", false}
             };
         }
@@ -108,7 +120,7 @@ public:
 
         int dialogResult = QDialog::Rejected;
         auto showDialog = [&]() {
-            DiffPreviewDialog dlg(path, content, modifiedContent);
+            DiffPreviewDialog dlg(resolvedPath, content, modifiedContent);
             dialogResult = dlg.exec();
         };
 
@@ -125,14 +137,21 @@ public:
             };
         }
 
-        const QString backupPath = path + QStringLiteral(".bak.")
+        const QString backupPath = resolvedPath + QStringLiteral(".bak.")
             + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
-        const bool backupOk = QFile::copy(path, backupPath);
+                QString safeBackupPath;
+        if (!m_sandbox->resolveNewPath(backupPath, &safeBackupPath)) {
+            return QJsonObject{
+                {"error", i18n("Backup path is outside the project directory: %1", backupPath)},
+                {"success", false}
+            };
+        }
+        const bool backupOk = QFile::copy(resolvedPath, safeBackupPath);
 
-        QSaveFile saveFile(path);
+        QSaveFile saveFile(resolvedPath);
         if (!saveFile.open(QIODevice::WriteOnly | QIODevice::Text)) {
             return QJsonObject{
-                {"error", i18n("Cannot open file for writing (%1): %2", saveFile.errorString(), path)},
+                {"error", i18n("Cannot open file for writing (%1): %2", saveFile.errorString(), resolvedPath)},
                 {"success", false}
             };
         }
@@ -144,16 +163,16 @@ public:
 
         if (out.status() != QTextStream::Ok || !saveFile.commit()) {
             return QJsonObject{
-                {"error", i18n("Failed to write updated content to file: %1", path)},
+                {"error", i18n("Failed to write updated content to file: %1", resolvedPath)},
                 {"success", false}
             };
         }
 
         return QJsonObject{
             {"success", true},
-            {"message", i18n("Diff applied successfully to %1", path)},
-            {"path", path},
-            {"backup", backupOk ? backupPath : QString()}
+            {"message", i18n("Diff applied successfully to %1", resolvedPath)},
+            {"path", resolvedPath},
+            {"backup", backupOk ? safeBackupPath : QString()}
         };
     }
 

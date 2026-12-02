@@ -66,6 +66,8 @@ set(PROJECT_SOURCES
     src/ithreadstorage.h
     src/threadjson.h
     src/threadjson.cpp
+    src/projectsandbox.h
+    src/projectsandbox.cpp
     src/tools/readfiletool.h
     src/tools/greptool.h
     src/tools/terminaltool.h

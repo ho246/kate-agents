@@ -151,6 +151,7 @@ add_executable(test_agentloop test_agentloop.cpp
     ../src/threadjson.cpp
     ../src/editorcontext.cpp
     ../src/auditlogger.cpp
+    ../src/projectsandbox.cpp
 )
 set_target_properties(test_agentloop PROPERTIES AUTOMOC ON)
 target_link_libraries(test_agentloop
@@ -224,6 +225,7 @@ add_executable(test_integration test_integration.cpp
     ../src/threadjson.cpp
     ../src/editorcontext.cpp
     ../src/auditlogger.cpp
+    ../src/projectsandbox.cpp
 )
 set_target_properties(test_integration PROPERTIES AUTOMOC ON)
 target_link_libraries(test_integration
@@ -260,6 +262,7 @@ target_link_libraries(test_agentloop_flow
     Qt6::Network
     KF6::I18n
     KF6::ConfigCore
+    KF6::TextEditor
 )
 add_test(NAME test_agentloop_flow COMMAND test_agentloop_flow)
 
@@ -316,6 +319,7 @@ target_link_libraries(test_config_integration
     Qt6::Network
     KF6::I18n
     KF6::ConfigCore
+    KF6::TextEditor
 )
 add_test(NAME test_config_integration COMMAND test_config_integration)
 
@@ -397,6 +401,7 @@ add_executable(test_grep_tool test_grep_tool.cpp
     ../src/auditlogger.cpp
     ../src/permissionmanager.cpp
     ../src/tools/greptool.h
+    ../src/projectsandbox.cpp
 )
 set_target_properties(test_grep_tool PROPERTIES AUTOMOC ON)
 target_link_libraries(test_grep_tool
@@ -407,6 +412,7 @@ target_link_libraries(test_grep_tool
     Qt6::Network
     KF6::I18n
     KF6::ConfigCore
+    KF6::TextEditor
 )
 add_test(NAME test_grep_tool COMMAND test_grep_tool)
 
@@ -471,6 +477,7 @@ add_executable(test_more_tools test_more_tools.cpp
     ../src/tools/applydifftool.h
     ../src/tools/findpathtool.h
     ../src/tools/editfiletool.h
+    ../src/projectsandbox.cpp
 )
 set_target_properties(test_more_tools PROPERTIES AUTOMOC ON)
 target_link_libraries(test_more_tools
@@ -501,7 +508,7 @@ target_link_libraries(test_panel_persistence
 add_test(NAME test_panel_persistence COMMAND test_panel_persistence)
 
 # ReadFile tool test
-add_executable(test_readfile_tool test_readfile_tool.cpp ../src/toolregistry.cpp ../src/auditlogger.cpp ../src/permissionmanager.cpp ../src/tools/readfiletool.h)
+add_executable(test_readfile_tool test_readfile_tool.cpp ../src/toolregistry.cpp ../src/auditlogger.cpp ../src/permissionmanager.cpp ../src/tools/readfiletool.h  ../src/projectsandbox.cpp)
 set_target_properties(test_readfile_tool PROPERTIES AUTOMOC ON)
 target_link_libraries(test_readfile_tool
     Qt6::Test
@@ -511,6 +518,7 @@ target_link_libraries(test_readfile_tool
     Qt6::Network
     KF6::I18n
     KF6::ConfigCore
+    KF6::TextEditor
 )
 add_test(NAME test_readfile_tool COMMAND test_readfile_tool)
 
@@ -543,7 +551,7 @@ target_link_libraries(test_streaming_ui
 add_test(NAME test_streaming_ui COMMAND test_streaming_ui)
 
 # Terminal and WebSearch tools test
-add_executable(test_terminal_websearch_tools test_terminal_websearch_tools.cpp ../src/toolregistry.cpp ../src/auditlogger.cpp ../src/permissionmanager.cpp ../src/tools/terminaltool.h ../src/tools/websearchtool.h)
+add_executable(test_terminal_websearch_tools test_terminal_websearch_tools.cpp ../src/toolregistry.cpp ../src/auditlogger.cpp ../src/permissionmanager.cpp ../src/tools/terminaltool.h ../src/tools/websearchtool.h ../src/projectsandbox.cpp)
 set_target_properties(test_terminal_websearch_tools PROPERTIES AUTOMOC ON)
 target_link_libraries(test_terminal_websearch_tools
     Qt6::Test
@@ -553,6 +561,7 @@ target_link_libraries(test_terminal_websearch_tools
     Qt6::Network
     KF6::I18n
     KF6::ConfigCore
+    KF6::TextEditor
 )
 add_test(NAME test_terminal_websearch_tools COMMAND test_terminal_websearch_tools)
 
@@ -571,7 +580,7 @@ target_link_libraries(test_tool_integration
 add_test(NAME test_tool_integration COMMAND test_tool_integration)
 
 # ToolRegistry utils test
-add_executable(test_toolregistry_utils test_toolregistry_utils.cpp ../src/toolregistry.cpp ../src/auditlogger.cpp ../src/permissionmanager.cpp ../src/tools/readfiletool.h ../src/tools/greptool.h)
+add_executable(test_toolregistry_utils test_toolregistry_utils.cpp ../src/toolregistry.cpp ../src/auditlogger.cpp ../src/permissionmanager.cpp ../src/tools/readfiletool.h ../src/tools/greptool.h ../src/projectsandbox.cpp)
 set_target_properties(test_toolregistry_utils PROPERTIES AUTOMOC ON)
 target_include_directories(test_toolregistry_utils PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/tools)
 target_link_libraries(test_toolregistry_utils
@@ -582,11 +591,12 @@ target_link_libraries(test_toolregistry_utils
     Qt6::Network
     KF6::I18n
     KF6::ConfigCore
+    KF6::TextEditor
 )
 add_test(NAME test_toolregistry_utils COMMAND test_toolregistry_utils)
 
 # Tools test
-add_executable(test_tools test_tools.cpp ../src/toolregistry.cpp ../src/auditlogger.cpp ../src/permissionmanager.cpp ../src/ui/diffpreviewdialog.cpp ../src/ui/diffpreviewdialog.h ../src/tools/editfiletool.h ../src/tools/findpathtool.h ../src/tools/readfiletool.h ../src/tools/greptool.h ../src/tools/listdirectorytool.h)
+add_executable(test_tools test_tools.cpp ../src/toolregistry.cpp ../src/auditlogger.cpp ../src/permissionmanager.cpp ../src/ui/diffpreviewdialog.cpp ../src/ui/diffpreviewdialog.h ../src/tools/editfiletool.h ../src/tools/findpathtool.h ../src/tools/readfiletool.h ../src/tools/greptool.h ../src/tools/listdirectorytool.h   ../src/projectsandbox.cpp)
 set_target_properties(test_tools PROPERTIES AUTOMOC ON)
 target_include_directories(test_tools PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/tools)
 target_link_libraries(test_tools
@@ -596,6 +606,7 @@ target_link_libraries(test_tools
     Qt6::Concurrent
     Qt6::Network
     KF6::I18n
+    KF6::TextEditor
     KF6::ConfigCore
 )
 add_test(NAME test_tools COMMAND test_tools)

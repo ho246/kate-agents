@@ -26,7 +26,7 @@ InputBar::InputBar(QWidget *parent)
     
 
     m_inputEdit = new QTextEdit(this);
-    m_inputEdit->setPlaceholderText(i18n("Type a message... (@ for files)"));
+    m_inputEdit->setPlaceholderText(i18n("Type a message... (@ for files) Enter sends the prompt"));
     m_inputEdit->setAcceptRichText(false);
     m_inputEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     m_inputEdit->setFrameStyle(QFrame::StyledPanel | QFrame::Plain);
@@ -299,7 +299,26 @@ bool InputBar::eventFilter(QObject *obj, QEvent *event)
 {
     if (obj == m_inputEdit && event->type() == QEvent::KeyPress) {
         QKeyEvent *keyEvent = static_cast<QKeyEvent*>(event);
-        if (keyEvent->key() == Qt::Key_Return && keyEvent->modifiers() & Qt::ControlModifier) {
+        const bool isEnter = keyEvent->key() == Qt::Key_Return
+                          || keyEvent->key() == Qt::Key_Enter;
+
+        if (isEnter) {
+            // Shift+Enter inserts a line break: let the text edit handle it
+            if (keyEvent->modifiers() & Qt::ShiftModifier) {
+                return QWidget::eventFilter(obj, event);
+            }
+
+            // While the file mention popup is open, Enter selects the entry
+            if (m_filePopup && m_filePopup->isVisible()) {
+                return QWidget::eventFilter(obj, event);
+            }
+
+            // Ignore key auto-repeat (holding Enter down) so we send only once
+            if (keyEvent->isAutoRepeat()) {
+                return true;
+            }
+
+            // Plain Enter (and Ctrl+Enter, kept for backwards compatibility) sends
             onSendClicked();
             return true;
         }

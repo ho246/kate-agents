@@ -21,6 +21,7 @@ class ContextMenuHandler;
 class CodebaseIndexer;
 class CustomToolManager;
 class AuditLogger;
+class ProjectSandbox;
 
 class KateAgentPlugin : public KTextEditor::Plugin
 {
@@ -63,6 +64,7 @@ private:
     CustomToolManager *m_customToolManager = nullptr;
     AuditLogger *m_auditLogger = nullptr;
     ContextMenuHandler *m_contextMenuHandler = nullptr;
+    ProjectSandbox *m_sandbox = nullptr;
     QSet<KTextEditor::View*> m_installedViews;
 
     friend class AgentConfigPage;
