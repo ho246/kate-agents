@@ -79,9 +79,12 @@ public:
     explicit TerminalTool(QObject *parent = nullptr, ProjectSandbox *sandbox = nullptr) : AgentTool(parent), m_sandbox(sandbox) {}
 
     QString name() const override { return "terminal"; }
-    QString description() const override {
-        return i18n("Run a terminal command - returns stdout and stderr output");
+        QString description() const override {
+        return QStringLiteral("Run a shell command (builds, tests, git, package managers, "
+                    "pipelines). NOT for searching, reading, or listing files - "
+                    "use grep, read_file, and listdirectory instead.");
     }
+
 
     QJsonObject parametersSchema() const override {
         QJsonObject schema;

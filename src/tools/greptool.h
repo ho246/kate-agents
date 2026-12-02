@@ -19,9 +19,13 @@ public:
     explicit GrepTool(QObject *parent = nullptr) : AgentTool(parent) {}
 
     QString name() const override { return "grep"; }
-    QString description() const override {
-        return i18n("Search text in files - takes pattern and optional file path");
+        QString description() const override {
+        return QStringLiteral("Search text in files. Returns file path, line number, and the "
+                    "matching line for every hit. Use this instead of shell grep. "
+                    "Pass a specific path/file when you know it; omit 'include' "
+                    "unless you need to filter by extension.");
     }
+
 
     QJsonObject parametersSchema() const override {
         QJsonObject schema;

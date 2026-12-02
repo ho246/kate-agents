@@ -213,7 +213,7 @@ KateAgentPlugin::KateAgentPlugin(QObject *parent, const QVariantList &) : KTextE
     m_registry->registerTool(new WebSearchTool(this));
     m_registry->registerTool(new URLFetchTool(this));
     m_registry->registerTool(new DiagnosticsTool(this));
-    m_registry->registerTool(new FindPathTool(this));
+    m_registry->registerTool(new FindPathTool(this, m_sandbox));
     m_registry->registerTool(new ListDirectoryTool(this));
     m_registry->registerTool(new CreateDirectoryTool(this));
     m_registry->registerTool(new ApplyDiffTool(this, m_sandbox));

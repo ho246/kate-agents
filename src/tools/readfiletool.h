@@ -17,7 +17,7 @@ public:
 
     QString name() const override { return "read_file"; }
     QString description() const override {
-        return i18n("Read a file - specify the full path to display its contents");
+        return QStringLiteral("Read a file - specify the full or relative path to display its contents");
     }
 
     QJsonObject parametersSchema() const override {

@@ -18,9 +18,13 @@ public:
 
     QString name() const override { return "listdirectory"; }
 
-    QString description() const override {
-        return i18n("List directory contents - takes optional path, shows files and subfolders");
+        QString description() const override {
+        return QStringLiteral("List directory contents (non-recursive by default). Do not "
+                    "enable 'recursive' on a repository root - it walks the whole "
+                    "tree including build artifacts. List the one subdirectory you "
+                    "need first.");
     }
+
 
     QJsonObject parametersSchema() const override {
         QJsonObject schema;
