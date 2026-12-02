@@ -8,6 +8,13 @@
 #include <QEventLoop>
 #include <QJsonObject>
 
+/**
+ * Consent policy for a tool.
+ *
+ * Allow   - run without asking. Intended for explicit per-tool overrides only.
+ * Deny    - never run, and never ask.
+ * Confirm - ask the user before every single invocation.
+ */
 enum class PermissionPolicy {
     Allow,
     Deny,
@@ -23,18 +30,53 @@ public:
     ~PermissionManager() override;
 
     void setDefaultPolicy(PermissionPolicy policy);
-    PermissionPolicy getDefaultPolicy() const { return m_defaultPolicy; }
+    PermissionPolicy getDefaultPolicy() const;
 
     void setToolPolicy(const QString &toolName, PermissionPolicy policy);
+    void clearToolPolicy(const QString &toolName);
     PermissionPolicy getToolPolicy(const QString &toolName) const;
 
     bool requiresConfirmation(const QString &toolName) const;
-    bool isAllowed(const QString &toolName) const;
+
+    /**
+     * Returns true if the tool may run right now.
+     *
+     * A one-shot grant is *consumed* by this call: one approval authorises
+     * exactly one invocation. Once consumed, the next call returns false unless
+     * the tool's policy is Allow, so the caller must ask the user again.
+     */
+    bool isAllowed(const QString &toolName);
+
+    /**
+     * Blocks the calling thread until the user answers.
+     *
+     * MUST be called from the GUI thread: the answer is delivered through a
+     * direct signal connection, so a non-GUI caller would block its own event
+     * loop and never observe the response.
+     *
+     * Returns immediately for Allow/Deny policies. When @p suppressDialogs is
+     * true (no UI is attached that could answer) the request is denied rather
+     * than waiting for an answer that can never arrive.
+     */
+    bool requestPermission(const QString &toolName,
+                           const QJsonObject &args = {},
+                           bool suppressDialogs = false);
+
+    /**
+     * Whether a UI object is currently able to answer permissionRequested().
+     * Used to fail closed instead of hanging when no dialog can be shown.
+     */
+    void setPermissionUiActive(bool active);
+    bool permissionUiActive() const;
 
 public slots:
-    bool requestPermission(const QString &toolName, const QJsonObject &args = {});
+    /** Records the one-shot answer for the tool the manager is waiting on. */
     void grantPermission(const QString &toolName);
     void denyPermission(const QString &toolName);
+
+    /** Answers the pending request with "deny" (e.g. dialog closed via ESC). */
+    void cancelPendingRequest();
+
     void clearSessionPermissions();
 
 signals:
@@ -43,13 +85,19 @@ signals:
     void permissionDenied(const QString &toolName);
 
 private:
-    PermissionPolicy m_defaultPolicy = PermissionPolicy::Confirm;
-    QMap<QString, PermissionPolicy> m_toolPolicies;
-    QMap<QString, bool> m_sessionPermissions;
     mutable QMutex m_mutex;
+
+    QMap<QString, bool> m_granted;   // one-shot approvals, consumed on use
+    QMap<QString, bool> m_denied;    // one-shot denials, consumed on use
+    QMap<QString, PermissionPolicy> m_policyOverrides;  // key "" == global
+
+    PermissionPolicy m_defaultPolicy = PermissionPolicy::Confirm;
+    bool m_permissionUiActive = false;
+
     QEventLoop *m_waitLoop = nullptr;
     QString m_pendingTool;
     bool m_permissionGranted = false;
 };
 
 #endif
+

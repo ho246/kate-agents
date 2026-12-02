@@ -1,5 +1,7 @@
 #include "toolregistry.h"
 #include "tools/terminaltool.h"
+#include "toolregistry.h"
+
 
 namespace {
 int getDefaultTimeout(const QString &toolName) {
@@ -26,15 +28,23 @@ QJsonObject ToolRegistry::executeTool(const QString &name, const QJsonObject &ar
         return QJsonObject{{"error", errorMsg}, {"success", false}};
     }
 
-    if (m_tools[name]->requiresPermission()) {
-        // Check if permission is allowed
-        if (m_permissionManager && !m_permissionManager->isAllowed(name)) {
-            // Request permission - this will emit signal for UI to show dialog
-            m_permissionManager->requestPermission(name, args);
-            
-            // Re-check if permission was granted after user interaction
-            if (!m_permissionManager->isAllowed(name)) {
-                // Permission denied by user
+        if (m_tools[name]->requiresPermission()) {
+        const PermissionPolicy policy = m_permissionManager
+            ? m_permissionManager->getToolPolicy(name)
+            : PermissionPolicy::Confirm;
+
+        if (policy != PermissionPolicy::Allow) {
+            bool granted = true;
+            if (m_permissionManager) {
+                const bool onGuiThread = QCoreApplication::instance()
+                    && QThread::currentThread() == QCoreApplication::instance()->thread();
+                // No UI thread means no one can answer: fail closed rather
+                // than blocking the worker forever.
+                granted = onGuiThread
+                    && m_permissionManager->requestPermission(name, args, !onGuiThread);
+            }
+
+            if (!granted) {
                 if (m_auditLogger) {
                     m_auditLogger->logPermissionDecision(name, false);
                 }
@@ -44,13 +54,12 @@ QJsonObject ToolRegistry::executeTool(const QString &name, const QJsonObject &ar
                     {"requires_permission", true}
                 };
             }
-            // Permission granted - log and proceed
             if (m_auditLogger) {
                 m_auditLogger->logPermissionDecision(name, true);
             }
         }
-        // If no permission manager or allowed, proceed
     }
+
 
     if (timeoutSeconds <= 0) {
         timeoutSeconds = getDefaultTimeout(name);

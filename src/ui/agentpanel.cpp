@@ -38,11 +38,21 @@ AgentPanel::AgentPanel(AgentLoop *agent, ToolRegistry *registry,
     setupUi();
     
     connectSignals();
+
+    if (m_permissions) {
+        m_permissions->setPermissionUiActive(true);
+    }
+
     
     loadExistingThreads();
 }
 
-AgentPanel::~AgentPanel() = default;
+AgentPanel::~AgentPanel()
+{
+    if (m_permissions) {
+        m_permissions->setPermissionUiActive(false);
+    }
+}
 
 void AgentPanel::cacheTabs()
 {
@@ -638,51 +648,60 @@ void AgentPanel::onPermissionRequested(const QString &toolName, const QJsonObjec
     if (toolName.isEmpty() || !m_permissions) {
         return;
     }
-    
-    QMessageBox msgBox;
+
+    QMessageBox msgBox(this);
     msgBox.setWindowTitle(tr("Tool Permission Required"));
-    msgBox.setText(tr("Tool '%1' wants to be executed. Allow?").arg(toolName));
-    
-    QPushButton* allowBtn = msgBox.addButton(tr("Allow (once)"), QMessageBox::ActionRole);
-    QPushButton* alwaysBtn = msgBox.addButton(tr("Always Allow"), QMessageBox::ActionRole);
-    QPushButton* denyBtn = msgBox.addButton(tr("Deny"), QMessageBox::RejectRole);
-    
-    if (!args.isEmpty()) {
-        if (toolName == QLatin1String("terminal")) {
-            const QString cmd = args.value(QStringLiteral("command")).toString();
-            const QString wd = args.value(QStringLiteral("working_directory")).toString(QStringLiteral("."));
-            msgBox.setInformativeText(tr("Working directory: %1\nCommand:\n%2").arg(wd, cmd));
-            alwaysBtn->setEnabled(false);
-            alwaysBtn->setToolTip(tr("Persistent approval is disabled for terminal commands."));
-        } else if (toolName == QLatin1String("url_fetch")) {
-            const QString url = args.value(QStringLiteral("url")).toString(QStringLiteral("."));
-            msgBox.setInformativeText(tr("URL: %1\n").arg(url));
-//            alwaysBtn->setEnabled(false);
-//            alwaysBtn->setToolTip(tr("Persistent approval is disabled for terminal commands."));
+
+    QPushButton *allowBtn = nullptr;
+    QPushButton *alwaysBtn = nullptr;
+    QPushButton *denyBtn = nullptr;
+
+    if (toolName == QLatin1String("terminal")) {
+        // One-shot by construction: no "Always Allow" button exists for shell
+        // commands, and no policy override is ever set from this dialog.
+        msgBox.setText(tr("The assistant wants to run a shell command. "
+                          "Allow this single command?"));
+        allowBtn = msgBox.addButton(tr("Run Once"), QMessageBox::AcceptRole);
+        denyBtn = msgBox.addButton(tr("Deny"), QMessageBox::RejectRole);
+        msgBox.setDefaultButton(denyBtn);
+        msgBox.setInformativeText(
+            tr("Working directory: %1\n\nCommand:\n%2")
+                .arg(args.value(QStringLiteral("working_directory"))
+                         .toString(QStringLiteral(".")),
+                     args.value(QStringLiteral("command")).toString()));
+    } else {
+        msgBox.setText(tr("Tool '%1' wants to be executed. Allow?").arg(toolName));
+        allowBtn = msgBox.addButton(tr("Allow (once)"), QMessageBox::AcceptRole);
+        alwaysBtn = msgBox.addButton(tr("Always Allow"), QMessageBox::ActionRole);
+        denyBtn = msgBox.addButton(tr("Deny"), QMessageBox::RejectRole);
+
+        if (toolName == QLatin1String("url_fetch")) {
+            msgBox.setInformativeText(tr("URL: %1\n")
+                .arg(args.value(QStringLiteral("url")).toString()));
         } else if (toolName == QLatin1String("web_search")) {
-            const QString query = args.value(QStringLiteral("query")).toString(QStringLiteral("."));
-            msgBox.setInformativeText(tr("query: %1\n").arg(query));
-//            alwaysBtn->setEnabled(false);
-//            alwaysBtn->setToolTip(tr("Persistent approval is disabled for terminal commands."));
-        }
-        else {
-            msgBox.setDetailedText(QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Indented)));
+            msgBox.setInformativeText(tr("Query: %1\n")
+                .arg(args.value(QStringLiteral("query")).toString()));
+        } else if (!args.isEmpty()) {
+            msgBox.setDetailedText(
+                QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Indented)));
         }
     }
 
     msgBox.exec();
-    Q_UNUSED(denyBtn)
 
-    if (msgBox.clickedButton() == allowBtn) {
+    QAbstractButton *clicked = msgBox.clickedButton();
+    if (allowBtn && clicked == allowBtn) {
         m_permissions->grantPermission(toolName);
-    } else if (msgBox.clickedButton() == alwaysBtn) {
+    } else if (alwaysBtn && clicked == alwaysBtn) {
         m_permissions->grantPermission(toolName);
         m_permissions->setToolPolicy(toolName, PermissionPolicy::Allow);
     } else {
-        m_permissions->denyPermission(toolName);
+        // Covers the Deny button and ESC / window close.
+        Q_UNUSED(denyBtn);
+        m_permissions->cancelPendingRequest();
     }
-    // If dialog closed without button click (ESC), deny permission
 }
+
 
 void AgentPanel::reloadModels()
 {

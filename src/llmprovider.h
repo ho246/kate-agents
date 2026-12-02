@@ -32,10 +32,10 @@ struct ToolDefinition {
 struct LLMMessage {
     QString role;
     QString content;
-    QString profile;
-    QString toolCallId;
-    QString thinking;
-    std::vector<ToolCall> toolCalls;
+    QString profile{};
+    QString toolCallId{};
+    QString thinking{};
+    std::vector<ToolCall> toolCalls{};
     
     LLMMessage() = default;
     ~LLMMessage() noexcept(true) = default;
