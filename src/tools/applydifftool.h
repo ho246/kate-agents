@@ -16,6 +16,7 @@
 #include <QStringConverter>
 #include <QTextStream>
 #include <QThread>
+#include <QList>
 
 class ApplyDiffTool : public AgentTool
 {
@@ -28,7 +29,9 @@ public:
 
     QString name() const override { return "apply_diff"; }
     QString description() const override {
-        return i18n("Apply a diff patch - takes unified diff text and applies changes to file");
+        return QStringLiteral("Apply a diff patch - takes unified diff text and applies changes to file"
+                    "the file needs to exist, the patch is applied with positional tolerance,"
+                    "and a backup file is being produced");
     }
 
     QJsonObject parametersSchema() const override {
@@ -65,18 +68,22 @@ public:
             };
         }
 
+        if (diff.trimmed().isEmpty() || diff.toUtf8().size() > kMaxDiffBytes) {
+            return QJsonObject{
+                {"error", i18n("Diff content is missing or exceeds maximum size")},
+                {"success", false}
+            };
+        }
+
+        if (!m_sandbox) {
+            return QJsonObject{{"error", i18n("No project sandbox available")}, {"success", false}};
+        }
+
 
         QString resolvedPath;
         if (!m_sandbox->resolveExistingPath(path, &resolvedPath)) {
             return QJsonObject{
                 {"error", i18n("Path is outside the project directory: %1", path)},
-                {"success", false}
-            };
-        }
-
-        if (diff.trimmed().isEmpty() || diff.toUtf8().size() > kMaxDiffBytes) {
-            return QJsonObject{
-                {"error", i18n("Diff content is missing or exceeds maximum size")},
                 {"success", false}
             };
         }
@@ -179,13 +186,68 @@ public:
     bool requiresPermission() const override { return true; }
 
 private:
-    QString applyUnifiedDiff(const QString &originalContent, const QString &diff, bool *ok) {
+    struct HunkLine {
+        QChar prefix;   // ' ' = context, '-' = removed, '+' = added
+        QString body;
+    };
+
+    static bool hunkMatchesAt(const QStringList &lines, int at, const QList<HunkLine> &hunk)
+    {
+        int pos = at;
+        for (const HunkLine &hl : hunk) {
+            if (hl.prefix == QLatin1Char('+')) {
+                continue;
+            }
+            if (pos < 0 || pos >= lines.size() || lines.at(pos) != hl.body) {
+                return false;
+            }
+            ++pos;
+        }
+        return true;
+    }
+
+    // Header line numbers are a hint, not a promise: try the advertised spot,
+    // then fan outwards so a stale offset still applies.
+    static int locateHunk(const QStringList &lines, const QList<HunkLine> &hunk,
+                          int expected, int minIndex)
+    {
+        expected = qBound(minIndex, expected, lines.size());
+        if (hunkMatchesAt(lines, expected, hunk)) {
+            return expected;
+        }
+        for (int d = 1; d <= lines.size(); ++d) {
+            if (expected - d >= minIndex && hunkMatchesAt(lines, expected - d, hunk)) {
+                return expected - d;
+            }
+            if (expected + d <= lines.size() && hunkMatchesAt(lines, expected + d, hunk)) {
+                return expected + d;
+            }
+        }
+        return -1;
+    }
+
+    static bool isHunkBoundary(const QString &line, bool countsSatisfied)
+    {
+        if (line.startsWith(QLatin1Char('@')) || line.startsWith(QStringLiteral("diff "))) {
+            return true;
+        }
+        // "--- "/"+++ " only starts a new file once the counts are met;
+        // before that it is ordinary hunk content.
+        return countsSatisfied
+            && (line.startsWith(QStringLiteral("--- "))
+                || line.startsWith(QStringLiteral("+++ ")));
+    }
+
+    QString applyUnifiedDiff(const QString &originalContent, const QString &diff, bool *ok)
+    {
         if (ok) {
             *ok = false;
         }
 
         const bool hadTrailingNewline = originalContent.endsWith(QLatin1Char('\n'));
-        QStringList origLines = originalContent.split(QLatin1Char('\n'));
+        QStringList origLines = originalContent.isEmpty()
+            ? QStringList()
+            : originalContent.split(QLatin1Char('\n'));
         if (hadTrailingNewline && !origLines.isEmpty() && origLines.last().isEmpty()) {
             origLines.removeLast();
         }
@@ -194,14 +256,24 @@ private:
             QStringLiteral("^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@")
         );
 
-        const QStringList diffLines = diff.split(QLatin1Char('\n'));
+        QStringList diffLines = diff.split(QLatin1Char('\n'));
+        // A blank line at the very end is the diff's own terminating newline,
+        // not hunk content. Treating it as content aborted every patch.
+        while (!diffLines.isEmpty() && diffLines.last().isEmpty()) {
+            diffLines.removeLast();
+        }
+
         QStringList output;
-        int origIndex = 0;
+        int sourceIndex = 0;   // first original line not yet emitted
+        int searchFloor = 0;   // keeps hunks in file order
         bool sawHunk = false;
 
         int i = 0;
         while (i < diffLines.size()) {
-            const QString &line = diffLines.at(i);
+            QString line = diffLines.at(i);
+            if (line.endsWith(QLatin1Char('\r'))) {
+                line.chop(1);
+            }
 
             if (line.startsWith(QStringLiteral("diff "))
                 || line.startsWith(QStringLiteral("index "))
@@ -213,7 +285,7 @@ private:
 
             const QRegularExpressionMatch match = hunkHeaderRe.match(line);
             if (!match.hasMatch()) {
-                if (!sawHunk && line.trimmed().isEmpty()) {
+                if (line.trimmed().isEmpty()) {
                     ++i;
                     continue;
                 }
@@ -221,58 +293,106 @@ private:
             }
 
             sawHunk = true;
-            const int oldStart = qMax(0, match.captured(1).toInt() - 1);
-            if (oldStart < origIndex || oldStart > origLines.size()) {
-                return QString();
-            }
-
-            while (origIndex < oldStart) {
-                output.append(origLines.at(origIndex++));
-            }
+            const int oldStart = match.captured(1).toInt();
+            const int oldCount = match.captured(2).isEmpty() ? 1 : match.captured(2).toInt();
+            const int newCount = match.captured(4).isEmpty() ? 1 : match.captured(4).toInt();
+            const int expected = oldStart > 0 ? oldStart - 1 : 0;
 
             ++i;
+            QList<HunkLine> hunk;
+            int oldSeen = 0;
+            int newSeen = 0;
             while (i < diffLines.size()) {
-                const QString &hunkLine = diffLines.at(i);
-                if (hunkLine.startsWith(QStringLiteral("@@ ")) || hunkLine.startsWith(QStringLiteral("diff "))) {
-                    break;
+                QString hunkLine = diffLines.at(i);
+                if (hunkLine.endsWith(QLatin1Char('\r'))) {
+                    hunkLine.chop(1);
                 }
-                if (hunkLine.startsWith(QStringLiteral("\\ No newline at end of file"))) {
+
+                if (hunkLine.startsWith(QLatin1Char('\\'))) {
+                    ++i;   // "\ No newline at end of file"
+                    continue;
+                }
+
+                const bool countsSatisfied = oldSeen >= oldCount && newSeen >= newCount;
+
+                if (hunkLine.isEmpty()) {
+                    if (countsSatisfied) {
+                        int j = i + 1;
+                        while (j < diffLines.size() && diffLines.at(j).trimmed().isEmpty()) {
+                            ++j;
+                        }
+                        if (j >= diffLines.size()) {
+                            i = j;
+                            break;
+                        }
+                        QString next = diffLines.at(j);
+                        if (next.endsWith(QLatin1Char('\r'))) {
+                            next.chop(1);
+                        }
+                        if (isHunkBoundary(next, true)) {
+                            i = j;
+                            break;
+                        }
+                    }
+                    // Context line whose leading space was stripped in transit.
+                    hunk.append(HunkLine{QLatin1Char(' '), QString()});
                     ++i;
                     continue;
                 }
-                if (hunkLine.isEmpty()) {
-                    return QString();
+
+                if (isHunkBoundary(hunkLine, countsSatisfied)) {
+                    break;
                 }
 
                 const QChar prefix = hunkLine.at(0);
-                const QString body = hunkLine.mid(1);
-
-                if (prefix == QLatin1Char(' ')) {
-                    if (origIndex >= origLines.size() || origLines.at(origIndex) != body) {
-                        return QString();
-                    }
-                    output.append(body);
-                    ++origIndex;
-                } else if (prefix == QLatin1Char('-')) {
-                    if (origIndex >= origLines.size() || origLines.at(origIndex) != body) {
-                        return QString();
-                    }
-                    ++origIndex;
-                } else if (prefix == QLatin1Char('+')) {
-                    output.append(body);
-                } else {
+                if (prefix != QLatin1Char(' ') && prefix != QLatin1Char('-')
+                    && prefix != QLatin1Char('+')) {
                     return QString();
+                }
+
+                hunk.append(HunkLine{prefix, hunkLine.mid(1)});
+                if (prefix != QLatin1Char('+')) {
+                    ++oldSeen;
+                }
+                if (prefix != QLatin1Char('-')) {
+                    ++newSeen;
                 }
                 ++i;
             }
+
+            while (!hunk.isEmpty() && hunk.last().prefix == QLatin1Char(' ')
+                   && hunk.last().body.isEmpty()) {
+                hunk.removeLast();
+            }
+
+            const int hunkStart = locateHunk(origLines, hunk, expected, searchFloor);
+            if (hunkStart < 0) {
+                return QString();
+            }
+
+            while (sourceIndex < hunkStart) {
+                output.append(origLines.at(sourceIndex++));
+            }
+
+            int pos = hunkStart;
+            for (const HunkLine &hl : hunk) {
+                if (hl.prefix != QLatin1Char('-')) {
+                    output.append(hl.body);
+                }
+                if (hl.prefix != QLatin1Char('+')) {
+                    ++pos;
+                }
+            }
+            sourceIndex = pos;
+            searchFloor = pos;
         }
 
         if (!sawHunk) {
             return QString();
         }
 
-        while (origIndex < origLines.size()) {
-            output.append(origLines.at(origIndex++));
+        while (sourceIndex < origLines.size()) {
+            output.append(origLines.at(sourceIndex++));
         }
 
         if (ok) {
@@ -285,6 +405,7 @@ private:
         }
         return result;
     }
+
 };
 
 #endif

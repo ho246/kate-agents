@@ -24,7 +24,7 @@ public:
 
     QString name() const override { return "edit_file"; }
     QString description() const override {
-        return i18n("Edit a file - specify file path, old text to find, and new text to replace it with");
+        return QStringLiteral("Edit a file - specify file path, old text to find, and new text to replace it with");
     }
 
     QJsonObject parametersSchema() const override {
@@ -200,7 +200,7 @@ public:
             {"success", true},
             {"path", resolvedPath},
             {"replacements", replaceAll ? count : 1},
-            {"backup", backupOk ? backupPath : QString()}
+            {"backup", backupOk ? safeBackupPath : QString()}
         };
     }
 
