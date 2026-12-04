@@ -7,22 +7,76 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QScopeGuard>
+#include <QSet>
 #include <QStandardPaths>
 #include <QStringConverter>
 #include <QTextStream>
 #include <QtConcurrent/QtConcurrent>
+#include <algorithm>
 #include <KLocalizedString>
 
 namespace {
-constexpr qint64 kMaxFileSizeBytes = 1024 * 1024; // 1 MiB
+constexpr qint64 kMaxFileSizeBytes = 4 * 1024 * 1024; // 4 MiB
 constexpr int kProgressEmitInterval = 25;
+constexpr int kContentContextLines = 2;
 constexpr quint64 kIndexMagic = 0x4B41544549445831ULL; // "KATEIDX1"
-constexpr quint32 kIndexVersion = 1;
+// Bumped from 1: the symbol parser changed, so old caches hold an incomplete
+// symbol set (they were written by the regex that could not see qualified
+// definitions). Rejecting them forces a rebuild instead of silently serving
+// an index that cannot answer queries for symbols it never recorded.
+constexpr quint32 kIndexVersion = 2;
+
+// Control-flow keywords that look like calls but are not symbols. Without this
+// guard the call-site pattern below indexes `if`, `for`, `return`, ... as
+// functions.
+bool isControlKeyword(const QString &word)
+{
+    static const QSet<QString> keywords = {
+        QStringLiteral("if"), QStringLiteral("else"), QStringLiteral("for"),
+        QStringLiteral("foreach"), QStringLiteral("Q_FOREACH"),
+        QStringLiteral("while"), QStringLiteral("do"), QStringLiteral("switch"),
+        QStringLiteral("case"), QStringLiteral("return"), QStringLiteral("catch"),
+        QStringLiteral("sizeof"), QStringLiteral("delete"), QStringLiteral("new"),
+        QStringLiteral("throw"), QStringLiteral("using"), QStringLiteral("typedef"),
+        QStringLiteral("namespace"), QStringLiteral("template"), QStringLiteral("emit"),
+        QStringLiteral("connect"), QStringLiteral("disconnect"), QStringLiteral("assert"),
+        QStringLiteral("Q_ASSERT"), QStringLiteral("Q_UNUSED"), QStringLiteral("Q_OBJECT"),
+    };
+    return keywords.contains(word);
+}
+
+// Strip the leading comment/decorator junk so `// void foo();` or
+// `    /* class Bar */` do not register as declarations.
+QString stripLeadingNoise(const QString &line)
+{
+    QString out = line.trimmed();
+    static const QRegularExpression decoration(
+        QStringLiteral(R"(^(?:#\s*(?:define|undef)\s+|\[[^\]]*\]\s*|@\w+\s*|//+\s*|/\*+\s*|\*+\s*))"));
+    for (int guard = 0; guard < 4; ++guard) {
+        const QRegularExpressionMatch match = decoration.match(out);
+        if (!match.hasMatch() || match.capturedLength() == 0) {
+            break;
+        }
+        out = out.mid(match.capturedLength()).trimmed();
+    }
+    return out;
+}
+
 } // namespace
 
 CodebaseIndexer::CodebaseIndexer(QObject *parent)
     : QObject(parent)
 {
+}
+
+CodebaseIndexer::~CodebaseIndexer()
+{
+    // The indexing lambda captures `this`; without waiting the worker would
+    // touch a destroyed object during shutdown.
+    m_isIndexing.store(false);
+    if (m_indexingFuture.isRunning()) {
+        m_indexingFuture.waitForFinished();
+    }
 }
 
 void CodebaseIndexer::setProjectPath(const QString &path)
@@ -35,7 +89,6 @@ void CodebaseIndexer::setProjectPath(const QString &path)
         }
     }
 
-    bool loadedFromCache = false;
     {
         QMutexLocker locker(&m_mutex);
         if (m_projectPath != normalizedPath) {
@@ -46,9 +99,15 @@ void CodebaseIndexer::setProjectPath(const QString &path)
         }
     }
 
-    if (!normalizedPath.isEmpty()) {
-        loadedFromCache = loadCache(normalizedPath);
+    if (normalizedPath.isEmpty()) {
+        m_scanCompleted.store(false);
+        return;
     }
+
+    // The cache is the only source of symbols for this path, so the index is
+    // only usable if the load actually succeeded.
+    const bool loadedFromCache = loadCache(normalizedPath);
+    m_scanCompleted.store(loadedFromCache);
 
     if (loadedFromCache) {
         emit indexUpdated();
@@ -209,13 +268,22 @@ void CodebaseIndexer::startIndexing()
 
     m_indexingFuture = QtConcurrent::run([this, rootPath,
                                           previousMeta = std::move(previousMeta),
-                                          previousSymbols = std::move(previousSymbols)]() mutable {
+                                          previousSymbols = std::move(previousSymbols)]() mutable -> void {
         auto resetIndexingFlag = qScopeGuard([this]() {
             m_isIndexing.store(false);
         });
 
         const QStringList filters = supportedExtensions();
         const QStringList ignoredDirs = skippedDirectories();
+
+        // Build a suffix set once instead of looping over the pattern list for
+        // every file (the previous per-file loop compared a bare suffix against
+        // every pattern).
+        QSet<QString> allowedSuffixes;
+        allowedSuffixes.reserve(filters.size());
+        for (const QString &pattern : filters) {
+            allowedSuffixes.insert(pattern.mid(2).toLower());
+        }
 
         struct DiscoveredFile {
             QString path;
@@ -250,19 +318,7 @@ void CodebaseIndexer::startIndexing()
                 }
 
                 const QString suffix = entry.suffix().toLower();
-                if (suffix.isEmpty()) {
-                    continue;
-                }
-
-                bool matchedExt = false;
-                for (const QString &ext : filters) {
-                    if (!suffix.isEmpty() && suffix == ext.mid(2)) {
-                        matchedExt = true;
-                        break;
-                    }
-                }
-
-                if (!matchedExt) {
+                if (suffix.isEmpty() || !allowedSuffixes.contains(suffix)) {
                     continue;
                 }
 
@@ -285,6 +341,7 @@ void CodebaseIndexer::startIndexing()
         QStringList filesToIndex;
         QHash<QString, IndexedFileMeta> nextMeta;
         QStringList nextFiles;
+        QSet<QString> filesToIndexSet;
         nextMeta.reserve(discoveredFiles.size());
         nextFiles.reserve(discoveredFiles.size());
 
@@ -299,6 +356,7 @@ void CodebaseIndexer::startIndexing()
 
             if (!unchanged) {
                 filesToIndex.append(item.path);
+                filesToIndexSet.insert(item.path);
             }
         }
 
@@ -308,16 +366,31 @@ void CodebaseIndexer::startIndexing()
             if (!currentPaths.contains(snippet.filePath)) {
                 continue; // Deleted file
             }
-            if (filesToIndex.contains(snippet.filePath)) {
+            if (filesToIndexSet.contains(snippet.filePath)) {
                 continue; // Modified file; will be re-indexed
             }
             retainedSymbols.append(snippet);
         }
 
+        // Publish the surviving symbols before re-parsing changed files, so a
+        // cancelled or crashed run degrades to "a bit stale" instead of
+        // "index empty until the very last file is done" / "old symbols for
+        // files that no longer say that".
+        {
+            QMutexLocker locker(&m_mutex);
+            m_files = nextFiles;
+            m_fileMeta = nextMeta;
+            m_symbols = retainedSymbols;
+        }
+        m_scanCompleted.store(true);
+        emit indexUpdated();
+
         const int totalToIndex = filesToIndex.size();
         int processedFiles = 0;
         QVector<CodeSnippet> newlyIndexedSymbols;
+        newlyIndexedSymbols.reserve(retainedSymbols.size() / 4 + 64);
 
+        QVector<CodeSnippet> publishedSymbols = retainedSymbols;
         for (const QString &filePath : filesToIndex) {
             if (!m_isIndexing.load()) {
                 break;
@@ -327,18 +400,19 @@ void CodebaseIndexer::startIndexing()
             processedFiles++;
 
             if (processedFiles % kProgressEmitInterval == 0 || processedFiles == totalToIndex) {
+                // Republish incrementally so long running scans become
+                // progressively searchable rather than all-or-nothing.
+                {
+                    QMutexLocker locker(&m_mutex);
+                    m_symbols = publishedSymbols + newlyIndexedSymbols;
+                }
                 const int percent = (totalToIndex == 0) ? 100 : (processedFiles * 100) / totalToIndex;
                 emit indexingProgress(percent, i18n("Indexing: %1/%2 changed files", processedFiles, totalToIndex));
+                emit indexUpdated();
             }
         }
 
-        const bool completedCleanly = m_isIndexing.load();
-        if (!completedCleanly) {
-            emit indexingCompleted(false);
-            return;
-        }
-
-        QVector<CodeSnippet> finalSymbols = std::move(retainedSymbols);
+        QVector<CodeSnippet> finalSymbols = std::move(publishedSymbols);
         finalSymbols.reserve(finalSymbols.size() + newlyIndexedSymbols.size());
         for (CodeSnippet &snippet : newlyIndexedSymbols) {
             finalSymbols.append(std::move(snippet));
@@ -350,10 +424,14 @@ void CodebaseIndexer::startIndexing()
             m_fileMeta = nextMeta;
             m_symbols = finalSymbols;
         }
+        m_scanCompleted.store(true);
 
-        saveCache(rootPath, nextFiles, nextMeta, finalSymbols);
+        const bool completedCleanly = m_isIndexing.load();
+        if (completedCleanly) {
+            saveCache(rootPath, nextFiles, nextMeta, finalSymbols);
+        }
 
-        emit indexingCompleted(true);
+        emit indexingCompleted(completedCleanly);
         emit indexUpdated();
     });
 }
@@ -383,47 +461,123 @@ void CodebaseIndexer::parseFileForSymbols(const QString &filePath, const QString
 {
     const QStringList lines = content.split(QLatin1Char('\n'));
 
-    static const QRegularExpression functionPattern(
-        QStringLiteral(R"((?:function|def|fn|auto|void|int|bool|string|const|static)\s+(\w+)\s*\([^)]*\)\s*(?:const)?\s*\{?)"));
-    static const QRegularExpression classPattern(
-        QStringLiteral(R"((?:class|struct|interface)\s+(\w+))"));
-    static const QRegularExpression variablePattern(
-        QStringLiteral(R"((?:let|var|const|auto|int|bool|string)\s+(\w+)\s*[=;])"));
+    // A declaration/definition head. Unlike the previous version this does not
+    // restrict the return type to a hand-written keyword list and does not
+    // require `name(` to be the first tokens on the line, which is what made
+    // `void CodebaseIndexer::setProjectPath(...)`, `QString toolTitle() const`
+    // and every template/pointer return type invisible to the index:
+    //
+    //   group 1: the return type / qualifier prefix, may be empty
+    //   group 2: the symbol name we care about (qualified name allowed)
+    // The prefix repetition is bounded ({0,8}) so a long non-matching line
+    // cannot trigger runaway backtracking.
+    static const QRegularExpression declPattern(QStringLiteral(
+        R"(^\s*((?:[\w:~<>\[\],*&]+\s+){0,8})(~?[A-Za-z_]\w*(?:::[~A-Za-z_]\w*)*)\s*\()"));
+
+    // `operator==`, `operator()`, conversion operators.
+    static const QRegularExpression operatorPattern(QStringLiteral(
+        R"(^\s*[\w:~<>\[\],*&\s]*\boperator\s*([^\s(]{1,8})\s*\()"));
+
+    static const QRegularExpression typePattern(QStringLiteral(
+        R"(^\s*(?:template\s*<[^>]*>\s*)?(class|struct|union|interface|protocol|enum(?:\s+class)?|namespace|trait|record)\s+([A-Za-z_]\w*))"));
+
+    static const QRegularExpression cStyleTypePattern(QStringLiteral(
+        R"(^\s*typedef\s+(?:struct|union|enum)?\s*\{?\s*([A-Za-z_]\w*))"));
+
+    static const QRegularExpression macroPattern(QStringLiteral(
+        R"(^\s*#\s*define\s+([A-Za-z_]\w*)\s*\()"));
+
+    auto appendSnippet = [&outSymbols, &filePath](int lineIndex, const QString &line,
+                                                 const QString &name, const QString &type) {
+        if (name.isEmpty()) {
+            return;
+        }
+        CodeSnippet snippet;
+        snippet.filePath = filePath;
+        snippet.lineNumber = lineIndex + 1;
+        snippet.content = line.trimmed();
+        snippet.symbolName = name;
+        snippet.symbolType = type;
+        outSymbols.append(snippet);
+    };
 
     for (int i = 0; i < lines.size(); ++i) {
-        const QString &line = lines[i].trimmed();
+        const QString &rawLine = lines[i];
 
-        const QRegularExpressionMatch functionMatch = functionPattern.match(line);
-        if (functionMatch.hasMatch()) {
-            CodeSnippet snippet;
-            snippet.filePath = filePath;
-            snippet.lineNumber = i + 1;
-            snippet.content = line;
-            snippet.symbolName = functionMatch.captured(1);
-            snippet.symbolType = QStringLiteral("function");
-            outSymbols.append(snippet);
+        // Preprocessor and comment handling must look at the raw line: the
+        // noise stripper below removes the leading `#`, which would otherwise
+        // make every `#define FOO(...)` invisible.
+        const QRegularExpressionMatch macroMatch = macroPattern.match(rawLine);
+        if (macroMatch.hasMatch()) {
+            appendSnippet(i, rawLine, macroMatch.captured(1), QStringLiteral("macro"));
         }
 
-        const QRegularExpressionMatch classMatch = classPattern.match(line);
-        if (classMatch.hasMatch()) {
-            CodeSnippet snippet;
-            snippet.filePath = filePath;
-            snippet.lineNumber = i + 1;
-            snippet.content = line;
-            snippet.symbolName = classMatch.captured(1);
-            snippet.symbolType = QStringLiteral("class");
-            outSymbols.append(snippet);
+        // Only consider lines that can plausibly declare something; this skips
+        // the bulk of comment prose cheaply. `&`/`*`/`::` cover pointer,
+        // reference and out-of-line member definitions.
+        if (rawLine.isEmpty() || !(rawLine.contains(QLatin1Char('('))
+                                   || rawLine.contains(QLatin1Char('{'))
+                                   || rawLine.contains(QLatin1Char('=')))) {
+            const QString stripped = stripLeadingNoise(rawLine);
+            const QRegularExpressionMatch typeMatch = typePattern.match(stripped);
+            if (typeMatch.hasMatch()) {
+                appendSnippet(i, rawLine, typeMatch.captured(2), QStringLiteral("type"));
+            }
+            continue;
         }
 
-        const QRegularExpressionMatch varMatch = variablePattern.match(line);
-        if (varMatch.hasMatch()) {
-            CodeSnippet snippet;
-            snippet.filePath = filePath;
-            snippet.lineNumber = i + 1;
-            snippet.content = line;
-            snippet.symbolName = varMatch.captured(1);
-            snippet.symbolType = QStringLiteral("variable");
-            outSymbols.append(snippet);
+        const QString line = stripLeadingNoise(rawLine);
+        if (line.isEmpty()) {
+            continue;
+        }
+
+        bool matchedDeclaration = false;
+
+        const QRegularExpressionMatch operatorMatch = operatorPattern.match(line);
+        if (operatorMatch.hasMatch()) {
+            appendSnippet(i, line, QStringLiteral("operator") + operatorMatch.captured(1),
+                          QStringLiteral("function"));
+            matchedDeclaration = true;
+        }
+
+        if (!matchedDeclaration) {
+            const QRegularExpressionMatch declMatch = declPattern.match(line);
+            if (declMatch.hasMatch()) {
+                // Drop the qualification: `Foo::bar` is indexed as `bar` plus
+                // the qualified text stays visible in `content`, and `Foo` is
+                // already indexed from its class declaration.
+                const QString returnTypePrefix = declMatch.captured(1).trimmed();
+                QString name = declMatch.captured(2);
+                const int scopePos = name.lastIndexOf(QStringLiteral("::"));
+                if (scopePos >= 0) {
+                    name = name.mid(scopePos + 2);
+                }
+                name.remove(QLatin1Char('~'));
+
+                // Without a return type and without a `Class::` qualifier the
+                // line is a bare `something(...)` statement, i.e. a call site -
+                // except for constructors, which are capitalised by convention
+                // and are exactly what a symbol search is asked for.
+                const bool hasReturnType = !returnTypePrefix.isEmpty();
+                const bool isQualified = scopePos >= 0;
+                const bool ctorLike = !name.isEmpty() && name.at(0).isUpper();
+                const bool callLike = !hasReturnType && !isQualified && !ctorLike;
+
+                if (!name.isEmpty() && !isControlKeyword(name) && !callLike) {
+                    appendSnippet(i, line, name, QStringLiteral("function"));
+                    matchedDeclaration = true;
+                }
+            }
+        }
+
+        const QRegularExpressionMatch typeMatch = typePattern.match(line);
+        if (typeMatch.hasMatch()) {
+            appendSnippet(i, line, typeMatch.captured(2), QStringLiteral("type"));
+        }
+
+        const QRegularExpressionMatch cStyleMatch = cStyleTypePattern.match(line);
+        if (cStyleMatch.hasMatch()) {
+            appendSnippet(i, line, cStyleMatch.captured(1), QStringLiteral("type"));
         }
     }
 }
@@ -433,9 +587,10 @@ QStringList CodebaseIndexer::supportedExtensions() const
     return QStringList{
         QStringLiteral("*.cpp"), QStringLiteral("*.h"), QStringLiteral("*.hpp"),
         QStringLiteral("*.c"), QStringLiteral("*.cc"), QStringLiteral("*.cxx"),
+        QStringLiteral("*.hxx"), QStringLiteral("*.inl"), QStringLiteral("*.ipp"),
         QStringLiteral("*.py"), QStringLiteral("*.pyi"),
         QStringLiteral("*.js"), QStringLiteral("*.ts"), QStringLiteral("*.tsx"),
-        QStringLiteral("*.jsx"), QStringLiteral("*.mjs"),
+        QStringLiteral("*.jsx"), QStringLiteral("*.mjs"), QStringLiteral("*.vue"),
         QStringLiteral("*.rs"), QStringLiteral("*.go"), QStringLiteral("*.java"),
         QStringLiteral("*.kt"), QStringLiteral("*.kts"), QStringLiteral("*.swift"),
         QStringLiteral("*.rb"), QStringLiteral("*.php"), QStringLiteral("*.cs"),
@@ -451,35 +606,167 @@ QStringList CodebaseIndexer::skippedDirectories() const
 {
     return QStringList{
         QStringLiteral(".git"),
+        QStringLiteral(".svn"),
+        QStringLiteral(".hg"),
         QStringLiteral("build"),
         QStringLiteral("node_modules"),
         QStringLiteral("dist"),
         QStringLiteral("target"),
         QStringLiteral(".venv"),
+        QStringLiteral("venv"),
         QStringLiteral("__pycache__"),
-        QStringLiteral(".cache")
+        QStringLiteral(".cache"),
+        QStringLiteral(".idea"),
+        QStringLiteral(".vscode"),
     };
 }
 
-QVector<CodeSnippet> CodebaseIndexer::searchSymbols(const QString &query) const
+int CodebaseIndexer::scoreSymbolMatch(const QString &name, const QString &query)
 {
+    const QString lowerName = name.toLower();
     const QString lowerQuery = query.toLower();
-    return searchByPredicate(query, [&lowerQuery](const CodeSnippet &snippet) {
-        return snippet.symbolName.toLower().contains(lowerQuery);
-    });
+
+    if (lowerName == lowerQuery) {
+        return 1000;
+    }
+    if (lowerName.startsWith(lowerQuery)) {
+        // Shorter names are the more specific match for a prefix query.
+        return 800 - qMin(static_cast<int>(lowerName.size()), 200);
+    }
+
+    const int pos = lowerName.indexOf(lowerQuery);
+    if (pos >= 0) {
+        // Prefer word-boundary matches (`search` in `searchSymbols`) over
+        // matches buried in the middle of an identifier.
+        const bool boundary = pos == 0
+            || !name.at(pos - 1).isLetterOrNumber();
+        return (boundary ? 500 : 300) - qMin(pos, 100);
+    }
+
+    // camelCase / snake_case initials: `cs` -> `CodebaseSearch`,
+    // `sst` -> `searchSymbolsTool`.
+    QString initials;
+    initials.reserve(name.size());
+    bool startOfWord = true;
+    for (const QChar ch : name) {
+        if (ch == QLatin1Char('_') || ch == QLatin1Char(':') || ch.isSpace()) {
+            startOfWord = true;
+            continue;
+        }
+        if (startOfWord || ch.isUpper()) {
+            initials.append(ch.toLower());
+        }
+        startOfWord = false;
+    }
+    if (!initials.isEmpty() && initials.contains(lowerQuery)) {
+        return 200;
+    }
+
+    return -1;
 }
 
-QVector<CodeSnippet> CodebaseIndexer::searchContent(const QString &query) const
+QVector<CodeSnippet> CodebaseIndexer::searchSymbols(const QString &query, int limit) const
 {
-    const QString lowerQuery = query.toLower();
-    return searchByPredicate(query, [&lowerQuery](const CodeSnippet &snippet) {
-        return snippet.content.toLower().contains(lowerQuery);
+    const QString trimmed = query.trimmed();
+    if (trimmed.isEmpty()) {
+        return {};
+    }
+
+    QVector<CodeSnippet> results = searchByPredicate([&trimmed](const CodeSnippet &snippet) {
+        return scoreSymbolMatch(snippet.symbolName, trimmed) >= 0;
     });
+
+    std::stable_sort(results.begin(), results.end(),
+                     [&trimmed](const CodeSnippet &a, const CodeSnippet &b) {
+        const int scoreA = scoreSymbolMatch(a.symbolName, trimmed);
+        const int scoreB = scoreSymbolMatch(b.symbolName, trimmed);
+        if (scoreA != scoreB) {
+            return scoreA > scoreB;
+        }
+        if (a.symbolName.size() != b.symbolName.size()) {
+            return a.symbolName.size() < b.symbolName.size();
+        }
+        return a.filePath < b.filePath;
+    });
+
+    if (limit > 0 && results.size() > limit) {
+        results.resize(limit);
+    }
+    return results;
 }
 
-QVector<CodeSnippet> CodebaseIndexer::searchByPredicate(const QString &query, std::function<bool(const CodeSnippet &)> predicate) const
+QVector<CodeSnippet> CodebaseIndexer::searchContent(const QString &query, int limit) const
 {
-    Q_UNUSED(query);
+    const QString trimmed = query.trimmed();
+    if (trimmed.isEmpty()) {
+        return {};
+    }
+
+    // Content search must read the files, not the symbol table: the symbol
+    // table only holds declaration lines, so searching it for arbitrary text
+    // reported "no results" for text that plainly existed in the project.
+    QStringList files;
+    {
+        QMutexLocker locker(&m_mutex);
+        files = m_files;
+    }
+
+    QVector<CodeSnippet> results;
+    const int maxResults = limit > 0 ? limit : 500;
+
+    for (const QString &filePath : files) {
+        if (results.size() >= maxResults) {
+            break;
+        }
+        QFile file(filePath);
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            continue;
+        }
+        QTextStream in(&file);
+        in.setEncoding(QStringConverter::Utf8);
+
+        QStringList lines;
+        while (!in.atEnd()) {
+            lines.append(in.readLine());
+        }
+        file.close();
+
+        for (int i = 0; i < lines.size(); ++i) {
+            if (!lines[i].contains(trimmed, Qt::CaseInsensitive)) {
+                continue;
+            }
+            CodeSnippet snippet;
+            snippet.filePath = filePath;
+            snippet.lineNumber = i + 1;
+            snippet.content = lines[i].trimmed();
+            snippet.symbolType = QStringLiteral("content");
+
+            // Attach surrounding context so a hit is actionable without a
+            // follow-up read_file call.
+            const int from = qMax(0, i - kContentContextLines);
+            const int to = qMin(lines.size() - 1, i + kContentContextLines);
+            if (from != i || to != i) {
+                QStringList context;
+                context.reserve(to - from + 1);
+                for (int line = from; line <= to; ++line) {
+                    context.append(lines[line]);
+                }
+                snippet.symbolName = lines[i].trimmed();
+                snippet.content = context.join(QLatin1Char('\n'));
+            }
+
+            results.append(snippet);
+            if (results.size() >= maxResults) {
+                break;
+            }
+        }
+    }
+
+    return results;
+}
+
+QVector<CodeSnippet> CodebaseIndexer::searchByPredicate(std::function<bool(const CodeSnippet &)> predicate) const
+{
     QMutexLocker locker(&m_mutex);
     QVector<CodeSnippet> results;
 

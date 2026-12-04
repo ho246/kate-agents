@@ -181,6 +181,22 @@ QList<LLMMessage> ThreadJsonStorage::loadThread(const QString &threadId)
         msg.profile = msgObj["profile"].toString();
         msg.thinking = msgObj["thinking"].toString();
         msg.toolCallId = msgObj["toolCallId"].toString();
+
+        // Restore the assistant -> tool_call_id linkage. Without it the next
+        // request contains "tool" messages that no assistant message claims,
+        // which OpenAI-compatible servers reject with HTTP 400.
+        const QJsonArray toolCallsArray = msgObj["toolCalls"].toArray();
+        for (const QJsonValue &toolCallValue : toolCallsArray) {
+            if (!toolCallValue.isObject()) {
+                continue;
+            }
+            const QJsonObject toolCallObj = toolCallValue.toObject();
+            ToolCall toolCall;
+            toolCall.id = toolCallObj["id"].toString();
+            toolCall.name = toolCallObj["name"].toString();
+            toolCall.arguments = toolCallObj["arguments"].toObject();
+            msg.toolCalls.push_back(toolCall);
+        }
         
         messages.append(msg);
     }
@@ -231,6 +247,20 @@ bool ThreadJsonStorage::saveThread(const QString &threadId, const QList<LLMMessa
         msgObj["profile"] = msg.profile;
         msgObj["thinking"] = msg.thinking;
         msgObj["toolCallId"] = msg.toolCallId;
+
+        // Persist the tool calls themselves. Saving only toolCallId keeps half
+        // of the pairing and loses the half the server validates against.
+        if (!msg.toolCalls.empty()) {
+            QJsonArray toolCallsArray;
+            for (const ToolCall &toolCall : msg.toolCalls) {
+                QJsonObject toolCallObj;
+                toolCallObj["id"] = toolCall.id;
+                toolCallObj["name"] = toolCall.name;
+                toolCallObj["arguments"] = toolCall.arguments;
+                toolCallsArray.append(toolCallObj);
+            }
+            msgObj["toolCalls"] = toolCallsArray;
+        }
         
         messagesArray.append(msgObj);
     }

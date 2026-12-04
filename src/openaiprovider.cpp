@@ -393,7 +393,16 @@ void OpenAIProvider::chatStream(
             }
             if (onDone) onDone(response);
         } else {
-            if (onError) onError(reply->errorString());
+            // Surface the server's explanation. errorString() alone is generic
+            // and hides protocol violations such as a tool message that is not
+            // preceded by an assistant message with tool_calls, which is what
+            // made these failures undiagnosable.
+            QString message = reply->errorString();
+            const QByteArray body = reply->readAll();
+            if (!body.isEmpty()) {
+                message += QStringLiteral(": ") + QString::fromUtf8(body);
+            }
+            if (onError) onError(message);
         }
         reply->deleteLater();
     });}

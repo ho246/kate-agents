@@ -104,6 +104,9 @@ bool ThreadStorage::saveThread(const ConversationThread &thread)
         lmMsg.profile = msg.profile;
         lmMsg.thinking = msg.thinking;
         lmMsg.toolCallId = msg.toolCallId;
+        // Forward tool calls through the storage boundary, otherwise this
+        // conversion silently strips them before they ever reach the backend.
+        lmMsg.toolCalls = msg.toolCalls;
         messages.append(lmMsg);
     }
     

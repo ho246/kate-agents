@@ -80,12 +80,16 @@ static QJsonObject makeSuccess(const QJsonObject &data)
  * "count" or "results" key: reporting count=0 here is what made the agent
  * conclude that a symbol did not exist while the index was still being built.
  */
-static QJsonObject makeIndexingNotice()
+static QJsonObject makeIndexingNotice(const CodebaseIndexer *indexer)
 {
     QJsonObject result;
     result[QStringLiteral("message")] =
-        i18n("Codebase index is still being built. Please try again in a moment.");
+        i18n("Codebase index is still being built. Please try again in a moment. "
+             "Do not conclude that the symbol does not exist.");
     result[QStringLiteral("indexing")] = true;
+    if (indexer) {
+        result[QStringLiteral("indexedFiles")] = indexer->fileCount();
+    }
     return makeSuccess(result);
 }
 
@@ -115,22 +119,28 @@ QJsonObject CodebaseSearchTool::execute(const QJsonObject &args)
     // as "no such symbol" rather than "not ready yet" - so short-circuit while
     // indexing too, not only on the first, cold call.
     if (m_indexer->isIndexing()) {
-        return makeIndexingNotice();
+        return makeIndexingNotice(m_indexer);
     }
 
-    if (m_indexer->symbolCount() == 0) {
+    // "Not ready" is a *scan completed* question, not a "how many symbols did
+    // we find" question. Keying off symbolCount()==0 meant a project with no
+    // parsable symbols (docs, configs, or simply a parser that found nothing)
+    // kicked off a brand new full scan on every single call and never answered.
+    if (!m_indexer->hasUsableIndex()) {
         // startIndexing() flips m_isIndexing via compare_exchange_strong before
         // it returns, so the branch above catches any concurrent retry.
         m_indexer->startIndexing();
-        return makeIndexingNotice();
+        return makeIndexingNotice(m_indexer);
     }
 
     QVector<CodeSnippet> results;
 
     if (searchType == QLatin1String("symbol")) {
-        results = m_indexer->searchSymbols(query);
+        // Ranking happens inside the indexer, so the limit must be applied
+        // there: truncating an unranked list is what hid the real match.
+        results = m_indexer->searchSymbols(query, limit);
     } else if (searchType == QLatin1String("content")) {
-        results = m_indexer->searchContent(query);
+        results = m_indexer->searchContent(query, limit);
     } else if (searchType == QLatin1String("file")) {
         const QVector<QString> files = m_indexer->listFiles();
         for (const QString &file : files) {
@@ -138,13 +148,13 @@ QJsonObject CodebaseSearchTool::execute(const QJsonObject &args)
                 CodeSnippet snippet;
                 snippet.filePath = file;
                 snippet.lineNumber = 0;
+                snippet.symbolType = QStringLiteral("file");
                 results.append(snippet);
+                if (results.size() >= limit) {
+                    break;
+                }
             }
         }
-    }
-
-    if (results.size() > limit) {
-        results.resize(limit);
     }
 
     QJsonArray jsonResults;
@@ -163,6 +173,22 @@ QJsonObject CodebaseSearchTool::execute(const QJsonObject &args)
     result[QStringLiteral("searchType")] = searchType;
     result[QStringLiteral("count")] = results.size();
     result[QStringLiteral("results")] = jsonResults;
+    result[QStringLiteral("indexedFiles")] = m_indexer->fileCount();
+    result[QStringLiteral("indexedSymbols")] = m_indexer->symbolCount();
+
+    if (results.isEmpty()) {
+        // A zero-result answer is only trustworthy if the index could have
+        // contained the thing at all; say so explicitly instead of leaving the
+        // model to infer that the symbol is absent from the project.
+        result[QStringLiteral("message")] = (searchType == QLatin1String("symbol"))
+            ? i18n("No symbol matched \"%1\". The index only records declaration "
+                   "lines, so try searchType=content for usages, strings and comments.", query)
+            : i18n("No match for \"%1\" in %2 indexed files.", query, m_indexer->fileCount());
+        result[QStringLiteral("truncated")] = false;
+    } else {
+        result[QStringLiteral("truncated")] = results.size() >= limit;
+    }
+
     return makeSuccess(result);
 }
 

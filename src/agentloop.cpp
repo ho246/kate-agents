@@ -307,38 +307,59 @@ void AgentLoop::callLLMInternal(const QString &threadId, const QString &model)
         },
         // onDone - handle final response
         [this, threadId, model](const LLMResponse &final) {
-            // Add assistant message to thread
-            if (!final.content.isEmpty()) {
+            // Add assistant message to thread.
+            // A tool-calling turn frequently carries no prose at all, so the
+            // message must be stored when there is *either* text or tool calls.
+            // Gating on content alone drops the tool_calls block, leaving the
+            // following tool results orphaned and the request invalid.
+            if (!final.content.isEmpty() || !final.toolCalls.empty()) {
                 LLMMessage assistantMsg;
                 assistantMsg.role = "assistant";
                 assistantMsg.content = final.content;
                 assistantMsg.thinking = final.thinking;
-                assistantMsg.toolCalls = final.toolCalls; // requires LLMMessage::toolCalls field
+                assistantMsg.toolCalls = final.toolCalls;
                 {
                     QMutexLocker locker(&m_threadsMutex);
                     m_threads[threadId].messages.push_back(assistantMsg);
                 }
-                if (final.content.isEmpty() && !final.thinking.isEmpty()) {
-                    emit thinkingChunk(final.thinking);
-                    emit chunkReceived(threadId, final.thinking, true);
-                }
             }
+            // Thinking was already forwarded chunk-by-chunk through the
+            // onThinking callback below, so re-emitting the accumulated text
+            // here would only duplicate it.
             // Check for tool calls
             if (!final.toolCalls.empty()) {
                 // Check the iteration limit. Read the cap under the same lock the
                 // counter lives behind, since the UI may lower it mid-turn.
                 int limit = 0;
+                bool budgetExhausted = false;
                 {
                     QMutexLocker locker(&m_iterationMutex);
                     limit = m_maxIterations;
-                    if (m_currentIteration >= limit) {
-                        emit error(QString("Max iterations (%1) reached").arg(limit));
-                        m_isRunning = false;
-                        emit runningChanged(false);
-                        emit turnCompleted(threadId);
-                        m_currentIteration = 0; // Reset for next turn
-                        return;
+                    budgetExhausted = (m_currentIteration >= limit);
+                }
+
+                if (budgetExhausted) {
+                    // The assistant message above already carries these tool
+                    // calls. Returning without answering them would leave a
+                    // tool_calls block with no matching results, which is just
+                    // as invalid as an orphaned tool message. Note this must
+                    // happen outside m_iterationMutex: addToolResult() takes
+                    // m_threadsMutex and buildRequest() locks in the opposite
+                    // order.
+                    for (const ToolCall &tc : final.toolCalls) {
+                        QJsonObject skipped;
+                        skipped["error"] = QStringLiteral("tool not executed: iteration budget exhausted");
+                        addToolResult(threadId, tc.id, tc.name, skipped);
                     }
+                    emit error(QString("Max iterations (%1) reached").arg(limit));
+                    m_isRunning = false;
+                    emit runningChanged(false);
+                    emit turnCompleted(threadId);
+                    {
+                        QMutexLocker locker(&m_iterationMutex);
+                        m_currentIteration = 0; // Reset for next turn
+                    }
+                    return;
                 }
 
                 // Handle tool calls synchronously (no parallel execution - blocking approach)
@@ -476,6 +497,13 @@ void AgentLoop::buildRequest(const QString &threadId)
         }
     }
 
+    // Truncation must never start in the middle of a tool-call group. A request
+    // whose oldest entry is a tool result has no assistant message declaring
+    // that tool_call_id, so the server rejects the whole turn.
+    while (startIndex < totalMessages && thread.messages[startIndex].role == "tool") {
+        ++startIndex;
+    }
+
     m_currentRequest.clear();
 
     // Always seed the request with the thread's real system prompt FIRST.
@@ -518,6 +546,13 @@ void AgentLoop::handleToolCalls(const std::vector<ToolCall> &toolCalls, const QS
     
     if (!m_registry) {
         emit error("Tool registry not set");
+        // Keep the thread consistent: every requested tool call needs a
+        // matching result message, even when it could not be executed.
+        for (const ToolCall &tc : toolCalls) {
+            QJsonObject skipped;
+            skipped["error"] = QStringLiteral("tool not executed: no tool registry configured");
+            addToolResult(threadId, tc.id, tc.name, skipped);
+        }
         return;
     }
     
@@ -607,7 +642,10 @@ void AgentLoop::generateTitleFromMessages(const QString &threadId)
 
     const ConversationThread &thread = m_threads[threadId];
     for (const auto &msg : thread.messages) {
-        if (msg.role != "system") {
+        // Only user and assistant turns: tool results are meaningless without
+        // the tool_calls block that produced them, and including the bare role
+        // would make this request invalid too.
+        if (msg.role == "user" || msg.role == "assistant") {
             LLMMessage copy;
             copy.role = msg.role;
             copy.content = msg.content;
@@ -682,10 +720,43 @@ void AgentLoop::deleteMessage(const QString &threadId, int index)
     }
     
     auto &messages = m_threads[threadId].messages;
-    if (index >= 0 && index < messages.size()) {
-        messages.removeAt(index);
-        emit threadUpdated(threadId);
+    if (index < 0 || index >= messages.size()) {
+        return;
     }
+
+    // Deleting a single message out of a tool-call group would leave either an
+    // unanswered tool_calls block or an orphaned tool result, both of which make
+    // the next request invalid. Expand the deletion to the whole group.
+    int first = index;
+    int last = index;
+
+    if (messages[index].role == "tool") {
+        int owner = index;
+        while (owner >= 0 && messages[owner].role != "assistant") {
+            --owner;
+        }
+        if (owner >= 0 && !messages[owner].toolCalls.empty()) {
+            first = owner;
+            last = owner;
+        }
+    }
+
+    if (messages[first].role == "assistant" && !messages[first].toolCalls.empty()) {
+        QStringList callIds;
+        for (const ToolCall &tc : messages[first].toolCalls) {
+            callIds << tc.id;
+        }
+        while (last + 1 < messages.size()
+               && messages[last + 1].role == "tool"
+               && callIds.contains(messages[last + 1].toolCallId)) {
+            ++last;
+        }
+    }
+
+    for (int i = last; i >= first; --i) {
+        messages.removeAt(i);
+    }
+    emit threadUpdated(threadId);
 }
 
 void AgentLoop::deleteThread(const QString &threadId)

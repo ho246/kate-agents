@@ -57,6 +57,7 @@ private slots:
         QVERIFY(result["success"] == true);
         QVERIFY(result["content"].toString().contains("line1"));
         QVERIFY(result["lines"].toInt() == 3);
+        QVERIFY(result["total_lines"].toInt() == 3);
         
         file.remove();
     }
