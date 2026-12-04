@@ -22,24 +22,38 @@ An AI coding assistant for [Kate](https://kate-editor.org/) — chat with any Op
 - Configurable system prompt per profile
 - Keyboard shortcuts: `Enter` to send message, `Shift+Enter` for a new line
 
-### 🔧 Tool Execution (13 Tools)
-The AI executes tools automatically based on your request. Tools requiring permission prompt before running:
+### 🔧 Tool Execution (14 Tools)
+The AI executes tools automatically based on your request.
 
-| Tool | Description | Permission |
-|------|-------------|------------|
-| **terminal** | Executes shell commands (sandboxed — see security below) | Yes |
-| **read_file** | Reads file contents to understand your code | No |
-| **edit_file** | Edits files with diff preview and user confirmation | Yes |
-| **grep_search** | Searches for patterns across project files | No |
-| **list_dir** | Lists directory contents with type info | No |
-| **mkdir** | Creates new directories (recursive) | Yes |
-| **rm_file** | Removes files and directories | Yes |
-| **browser** | Browses web content and extracts text | No |
-| **codebase_search** | Searches codebase for concepts and patterns | No |
-| **batched_edit** | Applies multiple edits across files | Yes |
-| **thread_management** | Manages chat threads and sessions | No |
-| **title_generation** | Generates thread titles automatically | No |
-| **permission_request** | Requests user permission for sensitive actions | No |
+**Reading & searching** — no prompt for `grep` or `diagnostics`
+
+ Tool  Description  Permission 
+-------------------------------
+ **read_file**  Reads a file's contents (full or relative path)  Yes 
+ **list_directory**  Lists directory contents (non-recursive by default)  Yes 
+ **grep**  Regex text search; returns file path, line number, match  No 
+ **find_path**  Finds files/directories by glob name  Yes 
+ **codebase_search**  Searches the codebase for symbols, functions, classes, content  Yes 
+
+**Writing & modifying** — every write shows a diff preview for confirmation
+
+ Tool  Description  Permission 
+-------------------------------
+ **edit_file**  Replaces exact text in an *existing* file  Yes 
+ **write_file**  Creates a *new* file; refuses existing paths unless `overwrite=true` (backup taken). Fails on empty content or symlinks  Yes 
+ **apply_diff**  Applies a unified diff patch  Yes 
+ **batched_edits**  Multiple edits across files, applied atomically — all or nothing  Yes 
+ **create_directory**  Creates a directory, parents included  Yes 
+
+**System & network**
+
+ Tool  Description  Permission 
+-------------------------------
+ **terminal**  Runs a shell command (blocked list below)  Yes 
+ **web_search**  Web search, returns results with summaries  Yes 
+ **url_fetch**  Fetches a webpage and returns its text  Yes 
+ **diagnostics**  Code errors/warnings for a file or open documents  No 
+
 
 **Terminal security** — blocks destructive or side-effect commands: `rm`, `wget`, `curl`, `sh`, `bash`, `zsh`, `fish`, `cp`, `mv`, `chmod`, `chown`, `mkdir`, `ln`, `touch`, `python`, `perl`, `ruby`, `node`, `php`, `sudo`, `su`, `dd`, `mkfs`, `apt`, `yum`, `pacman`, `systemctl`, `shutdown`, `reboot` and more.
 
@@ -84,7 +98,7 @@ The AI executes tools automatically based on your request. Tools requiring permi
 | CMake | ≥ 3.25 |
 | GCC / Clang | C++17 support |
 
-Required KF6 components: `CoreAddons`, `I18n`, `ConfigWidgets`, `TextEditor`, `XmlGui`.
+Required KF6 components: `CoreAddons`, `I18n`, `ConfigWidgets`, `TextEditor`, `XmlGui`, `Config`.
 
 Optional: `KF6SyntaxHighlighting` (enables markdown code highlighting in the chat — falls back gracefully if missing).
 
@@ -96,7 +110,7 @@ cd kate-agents
 
 # Build + install (handles chown and cmake automatically)
 ./build.sh
-sudo ./scripts/install.sh
+sudo ./install.sh
 ```
 
 The build script handles `build/` ownership; the install script uses `cmake --install` so everything lands in the correct system path.
@@ -137,13 +151,13 @@ After enabling, configure your LLM provider in Kate's settings sidebar under **K
 ```bash
 git pull
 ./build.sh
-sudo ./scripts/install.sh
+sudo ./install.sh
 ```
 
 ### Uninstall
 
 ```bash
-sudo ./scripts/uninstall.sh
+sudo cmake --build build --target uninstall"
 ```
 
 ### Troubleshooting
@@ -179,18 +193,10 @@ The agent responds inline and can call tools automatically — reading files, ru
 | Feature | Status | Notes |
 |---------|--------|-------|
 | Multi-file batch edits | ⚠️ Partial | Diff preview works; `edit_file` edits one file at a time |
-| Codebase indexing | ❌ No | Only open files and explicit `@` mentions are indexed |
+| First codebase_search call | ⚠️ Partial | The index builds lazily on first use, so that call returns a \"starting indexing\" notice instead of results — call again. Cached in ~/.cache/kate-agents/ afterwards |
+| Deleting / renaming files |  ❌ No | No delete tool; rm/mv are blocked in terminal — use git rm or do it by hand |"
 
 ## 🧪 Testing
-
-### Quick Test Run (Recommended)
-
-```bash
-# Build and run all tests automatically
-./scripts/build_and_test.sh
-```
-
-Logs saved to `/tmp/kate-agents-test-results.log`
 
 ### Manual Test Execution
 
@@ -206,19 +212,8 @@ ctest -V
 ./tests/test_configmanager           # Config manager tests
 ./tests/test_threadjsonstorage       # Thread persistence tests
 ./tests/test_agentloop               # Agent loop logic tests
-./tests/test_ui_interactions         # UI interaction tests (20 tests)
 ./tests/test_message_deletion        # Message deletion bug tests (6 tests)
-./tests/test_crash_scenarios         # Crash scenario tests (7 tests)
 ```
-
-**Test Coverage:** 85+ tests across 18 test suites covering:
-- Core modules (config, storage, agent loop, LLM providers, tools)
-- UI interactions (tab management, streaming, message deletion)
-- Crash scenarios (tab close, null pointers, lifecycle)
-- Security (sandbox restrictions, command injection)
-- Concurrency (race conditions, concurrent limits)
-- End-to-end flows (complete user workflows)
-
 ## 🔧 Development
 
 ### Quick build

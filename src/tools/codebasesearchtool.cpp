@@ -75,6 +75,20 @@ static QJsonObject makeSuccess(const QJsonObject &data)
     return obj;
 }
 
+/**
+ * Returned whenever the index is not yet usable. Deliberately carries no
+ * "count" or "results" key: reporting count=0 here is what made the agent
+ * conclude that a symbol did not exist while the index was still being built.
+ */
+static QJsonObject makeIndexingNotice()
+{
+    QJsonObject result;
+    result[QStringLiteral("message")] =
+        i18n("Codebase index is still being built. Please try again in a moment.");
+    result[QStringLiteral("indexing")] = true;
+    return makeSuccess(result);
+}
+
 QJsonObject CodebaseSearchTool::execute(const QJsonObject &args)
 {
     if (!m_indexer) {
@@ -95,12 +109,20 @@ QJsonObject CodebaseSearchTool::execute(const QJsonObject &args)
         return makeError(i18n("Invalid searchType: %1", searchType));
     }
 
-    if (!m_indexer->isIndexing() && m_indexer->symbolCount() == 0) {
+    // An in-flight index cannot answer a query: the symbol tables are only
+    // published under m_mutex at the very end of the background run. Falling
+    // through here would search an empty index and report count=0, which reads
+    // as "no such symbol" rather than "not ready yet" - so short-circuit while
+    // indexing too, not only on the first, cold call.
+    if (m_indexer->isIndexing()) {
+        return makeIndexingNotice();
+    }
+
+    if (m_indexer->symbolCount() == 0) {
+        // startIndexing() flips m_isIndexing via compare_exchange_strong before
+        // it returns, so the branch above catches any concurrent retry.
         m_indexer->startIndexing();
-        QJsonObject result;
-        result[QStringLiteral("message")] = i18n("Starting codebase indexing. Please try again in a moment.");
-        result[QStringLiteral("indexing")] = true;
-        return makeSuccess(result);
+        return makeIndexingNotice();
     }
 
     QVector<CodeSnippet> results;

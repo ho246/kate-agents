@@ -142,10 +142,6 @@ public:
 
         const QDir parentDir = QFileInfo(resolvedPath).absoluteDir();
         const bool parentExists = parentDir.exists();
-        if (!parentExists && !createParents) {
-            return makeError(i18n("Parent directory does not exist: %1 - set create_parent_dirs=true "
-                                  "or call create_directory first", resolvedPath));
-        }
 
         // I2: nothing has been created, copied or written yet.
         if (!requestPreview(resolvedPath, content)) {
@@ -262,8 +258,12 @@ private:
         }
 
         const QString remainder = QDir(resolvedAncestor).relativeFilePath(absolute);
+        // Compare against "../" rather than a bare ".." prefix: a legitimate
+        // directory literally named "..foo" would otherwise be rejected as
+        // being outside the project.
         if (remainder.isEmpty() || remainder == QLatin1String(".")
-            || remainder.startsWith(QStringLiteral(".."))) {
+            || remainder == QLatin1String("..")
+            || remainder.startsWith(QStringLiteral("../"))) {
             if (errorOut) {
                 *errorOut = i18n("Path is outside the project directory: %1", inputPath);
             }

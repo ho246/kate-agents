@@ -19,6 +19,7 @@
 #include "tools/findpathtool.h"
 #include "tools/listdirectorytool.h"
 #include "tools/createdirectorytool.h"
+#include "tools/writefiletool.h"
 #include "tools/applydifftool.h"
 #include "tools/batchededitstool.h"
 #include "codebaseindexer.h"
@@ -216,6 +217,7 @@ KateAgentPlugin::KateAgentPlugin(QObject *parent, const QVariantList &) : KTextE
     m_registry->registerTool(new FindPathTool(this, m_sandbox));
     m_registry->registerTool(new ListDirectoryTool(this));
     m_registry->registerTool(new CreateDirectoryTool(this));
+    m_registry->registerTool(new WriteFileTool(this, m_sandbox));
     m_registry->registerTool(new ApplyDiffTool(this, m_sandbox));
     m_registry->registerTool(new BatchedEditTool(this, m_sandbox));
     m_registry->registerTool(new CodebaseSearchTool(m_codebaseIndexer, this));

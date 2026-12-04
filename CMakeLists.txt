@@ -78,6 +78,7 @@ set(PROJECT_SOURCES
     src/tools/findpathtool.h
     src/tools/listdirectorytool.h
     src/tools/createdirectorytool.h
+    src/tools/writefiletool.h
     src/tools/applydifftool.h
     src/tools/batchededitstool.h
     src/tools/batchededitstool.cpp

@@ -477,6 +477,7 @@ add_executable(test_more_tools test_more_tools.cpp
     ../src/tools/applydifftool.h
     ../src/tools/findpathtool.h
     ../src/tools/editfiletool.h
+    ../src/tools/writefiletool.h
     ../src/projectsandbox.cpp
 )
 set_target_properties(test_more_tools PROPERTIES AUTOMOC ON)

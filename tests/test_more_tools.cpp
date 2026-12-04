@@ -2,6 +2,7 @@
 #include "../src/tools/applydifftool.h"
 #include "../src/tools/findpathtool.h"
 #include "../src/tools/editfiletool.h"
+#include "../src/tools/writefiletool.h"
 #include <QFile>
 
 class TestMoreTools : public QObject

@@ -23,6 +23,9 @@ public:
 
 private:
     static QString resolveRootFromWindow(KTextEditor::MainWindow *mainWindow);
+    static QString canonicalRootFor(const QString &candidate);
+    static bool resolveAgainstRoot(const QString &canonicalRoot, const QString &trimmedPath,
+                                   bool allowMissingTail, QString *resolvedOut);
     static bool isWithinRoot(const QString &canonicalRoot, const QString &canonicalTarget);
 
     QPointer<KTextEditor::MainWindow> m_mainWindow;
