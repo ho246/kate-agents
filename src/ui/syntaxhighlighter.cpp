@@ -1,5 +1,7 @@
 #include "syntaxhighlighter.h"
+#include <QHash>
 #include <QSet>
+#include <algorithm>
 
 static const QSet<QString> cppKeywords = {
     "auto", "break", "case", "catch", "class", "const", "continue", "default",
@@ -138,37 +140,56 @@ QString SyntaxHighlighter::highlight(const QString &code, const QString &languag
         keywords = &commonKeywords;
     }
     
-    QStringList kwList = keywords->values();
-    kwList.append(commonKeywords.values());
-    kwList.removeDuplicates();
-    QString kwPattern = "\\b(" + kwList.join("|") + ")\\b";
-    QRegularExpression keywordRegex(kwPattern, QRegularExpression::CaseInsensitiveOption);
+    // The keyword alternation and its QRegularExpression used to be rebuilt on
+    // every call. The pattern has ~90 alternatives and PCRE compiles the whole
+    // thing each time, so cache one compiled regex per keyword set. The keys are
+    // the addresses of the file-static sets, which live for the whole process.
+    struct KeywordRegexCache {
+        QHash<const void *, QRegularExpression> byKeywordSet;
+    };
+    static KeywordRegexCache s_cache;
+
+    QRegularExpression keywordRegex;
+    auto cacheIt = s_cache.byKeywordSet.constFind(keywords);
+    if (cacheIt != s_cache.byKeywordSet.constEnd() && cacheIt.value().isValid()) {
+        keywordRegex = cacheIt.value();
+    } else {
+        QStringList kwList = keywords->values();
+        kwList.append(commonKeywords.values());
+        kwList.removeDuplicates();
+        const QString kwPattern = "\\b(" + kwList.join("|") + ")\\b";
+        keywordRegex = QRegularExpression(kwPattern, QRegularExpression::CaseInsensitiveOption);
+        s_cache.byKeywordSet.insert(keywords, keywordRegex);
+    }
     
     // Define highlighting rules with priority (lower = higher priority)
-    // Comments and strings have highest priority so keywords/numbers inside them are not matched
+    // Comments and strings have highest priority so keywords/numbers inside them are not matched.
+    // The regexes are read from the static getters instead of being copied into
+    // the list, and the css class is interned once rather than per match.
     struct Rule {
-        QRegularExpression regex;
-        QString cssClass;
+        const QRegularExpression *regex;
+        const char *cssClass;
         int priority;
     };
     
-    QList<Rule> rules;
-    rules.append({getCommentPattern(), QStringLiteral("hl-comment"), 1});
-    rules.append({getStringPattern(), QStringLiteral("hl-string"), 1});
-    rules.append({getPreprocessorPattern(), QStringLiteral("hl-preproc"), 2});
-    rules.append({keywordRegex, QStringLiteral("hl-keyword"), 3});
-    rules.append({numberPattern, QStringLiteral("hl-number"), 3});
+    const QList<Rule> rules = {
+        {&getCommentPattern(), "hl-comment", 1},
+        {&getStringPattern(), "hl-string", 1},
+        {&getPreprocessorPattern(), "hl-preproc", 2},
+        {&keywordRegex, "hl-keyword", 3},
+        {&getNumberPattern(), "hl-number", 3},
+    };
     
     // Step 1: Collect ALL matches on the ORIGINAL escaped string (before any span insertion)
     // This prevents the in-place modification bug and the keyword-in-HTML-attribute bug
     QList<HighlightMatch> allMatches;
     
     for (const Rule &rule : rules) {
-        QRegularExpressionMatchIterator it = rule.regex.globalMatch(result);
+        QRegularExpressionMatchIterator it = rule.regex->globalMatch(result);
         while (it.hasNext()) {
-            QRegularExpressionMatch match = it.next();
-            int matchStart = match.capturedStart(0); // Use full match (group 0)
-            int matchLen = match.capturedLength(0);
+            const QRegularExpressionMatch match = it.next();
+            const int matchStart = match.capturedStart(0); // Use full match (group 0)
+            const int matchLen = match.capturedLength(0);
             
             if (matchStart < 0 || matchLen <= 0) {
                 continue;
@@ -192,23 +213,39 @@ QString SyntaxHighlighter::highlight(const QString &code, const QString &languag
                 continue;
             }
             
-            allMatches.append({matchStart, matchLen, rule.priority, rule.cssClass});
+            allMatches.append({matchStart, matchLen, rule.priority, QString::fromLatin1(rule.cssClass)});
         }
     }
     
-    // Step 2: Sort by position DESCENDING so replacements don't shift later positions
+    if (allMatches.isEmpty()) {
+        return result;
+    }
+
+    // Step 2: Sort by position so the output can be assembled in one forward pass
     std::sort(allMatches.begin(), allMatches.end(),
               [](const HighlightMatch &a, const HighlightMatch &b) {
-                  return a.start > b.start;
+                  return a.start < b.start;
               });
     
-    // Step 3: Apply replacements from last to first (right-to-left in the string)
-    for (const HighlightMatch &m : allMatches) {
-        QString before = result.mid(0, m.start);
-        QString content = result.mid(m.start, m.length);
-        QString after = result.mid(m.start + m.length);
-        result = before + QStringLiteral("<span class='%1'>%2</span>").arg(m.cssClass, content) + after;
+    // Step 3: Emit the spans in a single left-to-right pass. The previous version
+    // rebuilt the whole string once per match (O(matches x length) copying), which
+    // is what made the GUI thread crawl when a tool result held a large file.
+    QString output;
+    output.reserve(result.size() + allMatches.size() * 32);
+    int cursor = 0;
+    for (const HighlightMatch &m : std::as_const(allMatches)) {
+        if (m.start < cursor) {
+            continue; // Defensive: never emit overlapping markup
+        }
+        output.append(result.constData() + cursor, m.start - cursor);
+        output += QStringLiteral("<span class='");
+        output += m.cssClass;
+        output += QStringLiteral("'>");
+        output.append(result.constData() + m.start, m.length);
+        output += QStringLiteral("</span>");
+        cursor = m.start + m.length;
     }
-    
-    return result;
+    output.append(result.constData() + cursor, result.size() - cursor);
+
+    return output;
 }

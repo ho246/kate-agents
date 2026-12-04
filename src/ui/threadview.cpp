@@ -24,7 +24,14 @@ ThreadView::ThreadView(QWidget *parent)
     setMinimumHeight(0);
     
     setWordWrapMode(QTextOption::WordWrap);
-    document()->setTextWidth(QWIDGETSIZE_MAX);
+
+    // NOTE: do NOT force a document text width here (or in showEvent/resizeEvent).
+    // QTextBrowser/QTextEdit already size the document from the viewport. Setting
+    // document()->setTextWidth() from those handlers created a feedback loop:
+    // a wider document shows a horizontal scrollbar, which narrows the viewport,
+    // which re-triggers resizeEvent with a smaller width, which removes the
+    // scrollbar again ... The layout never settles, so the GUI thread spins at
+    // 100% of one core and the window appears frozen.
 
     // Handle anchor clicks for "show older messages" link
     connect(this, &QTextBrowser::anchorClicked, this, &ThreadView::onAnchorClicked);
@@ -194,32 +201,58 @@ void ThreadView::appendHtml(const QString &html)
 
 void ThreadView::appendUserMessage(const QString &message, const QString &profile)
 {
-    QString header = i18n("User:");
-    if (!profile.isEmpty()) {
-        header += QString(" <span style='font-weight: normal; font-size: 0.85em; color: " + palette().color(QPalette::Highlight).name() + ";'>[%1]</span>").arg(escapeHtml(profile));
-    }
-    QString prefix = m_isFirstMessage ? "" : "<hr>";
-    m_isFirstMessage = false;
-    // Use message count as index (0-based)
-    int msgIndex = m_allMessages.size();
-    appendHtml(prefix + QString("<div class='user-message' id='msg_%1' style='position:relative'><a href='delete:%1' style='position:absolute;right:8px;top:4px;color:#888;text-decoration:none;font-size:0.7em;'>✕</a><strong>%2</strong><br>%3</div>")
-               .arg(QString::number(msgIndex), header, parseMarkdown(message)));
+    // Record the message BEFORE rendering: the index is the id baked into the
+    // HTML anchors, and it has to come from the vector that owns the history.
+    // Previously nothing was ever pushed here, so every message rendered with
+    // id 0 and every ✕ link deleted the first message.
+    LLMMessage msg;
+    msg.role = QStringLiteral("user");
+    msg.content = message;
+    msg.profile = profile;
+    m_allMessages.push_back(msg);
+
+    renderMessage(static_cast<int>(m_allMessages.size()) - 1);
 }
 
 void ThreadView::appendAssistantMessage(const QString &message, const QString &thinking)
 {
-    QString content;
-    if (!thinking.isEmpty()) {
-        content += QString("<details><summary style='cursor:pointer;color:#888;font-size:0.85em;user-select:none;'>🤔 Thinking</summary><div style='background:rgba(0,0,0,0.05);padding:8px;border-radius:4px;margin:4px 0;font-size:0.9em;color:#888;font-style:italic;white-space:pre-wrap;'>%1</div></details><br>")
-                   .arg(escapeHtml(thinking));
+    LLMMessage msg;
+    msg.role = QStringLiteral("assistant");
+    msg.content = message;
+    msg.thinking = thinking;
+    m_allMessages.push_back(msg);
+
+    renderMessage(static_cast<int>(m_allMessages.size()) - 1);
+}
+
+void ThreadView::renderMessage(int index)
+{
+    if (index < 0 || static_cast<size_t>(index) >= m_allMessages.size()) {
+        return;
     }
-    
-    // Use message count as index (0-based)
-    int msgIndex = m_allMessages.size();
-    content += QString("<div class='assistant-message' id='msg_%1' style='position:relative'><a href='delete:%1' style='position:absolute;right:8px;top:4px;color:#888;text-decoration:none;font-size:0.7em;'>✕</a>%2</div>").arg(QString::number(msgIndex), parseMarkdown(message));
-    QString prefix = m_isFirstMessage ? "" : "<hr>";
+
+    const LLMMessage &msg = m_allMessages[static_cast<size_t>(index)];
+    const QString prefix = m_isFirstMessage ? QString() : QStringLiteral("<hr>");
     m_isFirstMessage = false;
-    appendHtml(prefix + content);
+
+    if (msg.role == QLatin1String("user")) {
+        QString header = i18n("User:");
+        if (!msg.profile.isEmpty()) {
+            header += QString(" <span style='font-weight: normal; font-size: 0.85em; color: " + palette().color(QPalette::Highlight).name() + ";'>[%1]</span>").arg(escapeHtml(msg.profile));
+        }
+        appendHtml(prefix + QString("<div class='user-message' id='msg_%1' style='position:relative'><a href='delete:%1' style='position:absolute;right:8px;top:4px;color:#888;text-decoration:none;font-size:0.7em;'>✕</a><strong>%2</strong><br>%3</div>")
+                   .arg(QString::number(index), header, parseMarkdown(msg.content)));
+    } else if (msg.role == QLatin1String("assistant")) {
+        QString content;
+        if (!msg.thinking.isEmpty()) {
+            content += QString("<details><summary style='cursor:pointer;color:#888;font-size:0.85em;user-select:none;'>🤔 Thinking</summary><div style='background:rgba(0,0,0,0.05);padding:8px;border-radius:4px;margin:4px 0;font-size:0.9em;color:#888;font-style:italic;white-space:pre-wrap;'>%1</div></details><br>")
+                       .arg(escapeHtml(msg.thinking));
+        }
+        content += QString("<div class='assistant-message' id='msg_%1' style='position:relative'><a href='delete:%1' style='position:absolute;right:8px;top:4px;color:#888;text-decoration:none;font-size:0.7em;'>✕</a>%2</div>")
+                   .arg(QString::number(index), parseMarkdown(msg.content));
+        appendHtml(prefix + content);
+    }
+    // tool_call / tool_result rows are not part of the deletable history.
 }
 
 void ThreadView::appendToolCall(const QString &toolName, const QJsonObject &args)
@@ -323,31 +356,41 @@ void ThreadView::resetStreaming()
 {
     m_streamingContent.clear();
     m_streamingThinking.clear();
+    // The recorded start position belongs to the round that just finished. Leaving
+    // it set made the next endStreaming() treat a stale offset as the beginning of
+    // the new streamed range.
+    m_streamingStartPosition = 0;
 }
 
 void ThreadView::endStreaming()
 {
     m_cursorTimer->stop();
-    
-    QString streamingContent = m_streamingContent;
+
+    const QString streamingContent = m_streamingContent;
     m_streamingContent.clear();
-    
-    if (!streamingContent.isEmpty() && m_streamingStartPosition > 0) {
-        QTextCursor cursor = textCursor();
-        cursor.movePosition(QTextCursor::End);
-        cursor.setPosition(m_streamingStartPosition);
-        cursor.movePosition(QTextCursor::End, QTextCursor::MoveAnchor);
-        cursor.removeSelectedText();
-        
-        QString markdownHtml = this->parseMarkdown(streamingContent);
-        insertHtml(markdownHtml);
-//        insertHtml("</div><br>");
-        insertHtml("<br>");
-    } else if (!streamingContent.isEmpty()) {
-        insertHtml(this->parseMarkdown(streamingContent));
-        insertHtml("<br>");
+
+    if (!streamingContent.isEmpty()) {
+        // Replace exactly the streamed range [m_streamingStartPosition, end).
+        // The previous implementation moved the cursor twice without KeepAnchor,
+        // so selectedText() was empty and removeSelectedText() silently wiped
+        // everything between the stored position and the end of the document.
+        const int startPos = m_streamingStartPosition;
+        const int lastPos = document()->characterCount() - 1; // last valid position
+
+        if (startPos > 0 && startPos <= lastPos) {
+            QTextCursor cursor(document());
+            cursor.setPosition(startPos);
+            cursor.setPosition(lastPos, QTextCursor::KeepAnchor);
+            cursor.removeSelectedText();
+            cursor.insertHtml(parseMarkdown(streamingContent));
+            cursor.insertHtml(QStringLiteral("<br>"));
+        } else {
+            // Position unknown (document was rebuilt underneath us). Appending is
+            // safer than destroying or duplicating earlier history.
+            appendHtml(parseMarkdown(streamingContent) + QStringLiteral("<br>"));
+        }
     }
-    
+
     scrollToBottom();
     m_streamingStartPosition = 0;
 }
@@ -369,6 +412,7 @@ void ThreadView::clear()
     QTextBrowser::clear();
     m_codeBlocks.clear();
     m_streamingContent.clear();
+    m_streamingStartPosition = 0;
     m_cursorTimer->stop();
     m_cursorVisible = true;
     m_cursorBlinkCount = 0;
@@ -402,16 +446,15 @@ void ThreadView::loadMessages(const QList<LLMMessage> &messages)
         appendHtml(QString("<p style='font-style: italic; color: #666;'><a href='show-all'>%1</a></p>")
                    .arg(i18np("Show %1 older message...", "Show %1 older messages...", older)));
     }
-    
+
     for (size_t i = static_cast<size_t>(startIndex); i < m_allMessages.size(); ++i) {
-        const auto &msg = m_allMessages[i];
-        if (msg.role == "user") {
-            appendUserMessage(msg.content, msg.profile);
-        } else if (msg.role == "assistant") {
-            appendAssistantMessage(msg.content, msg.thinking);
-        }
+        // renderMessage() instead of the append methods: the vector is already
+        // populated above, and append would push duplicates. This also makes the
+        // anchors carry the true vector index instead of m_allMessages.size(),
+        // which is what AgentPanel::onDeleteMessage() indexes with.
+        renderMessage(static_cast<int>(i));
     }
-    
+
     QTextCursor cursor = textCursor();
     cursor.movePosition(QTextCursor::End);
     setTextCursor(cursor);
@@ -459,17 +502,4 @@ void ThreadView::onAnchorClicked(const QUrl &url)
     }
 
     m_handlingAnchor = false;
-}
-
-void ThreadView::showEvent(QShowEvent *event)
-{
-    QTextBrowser::showEvent(event);
-    document()->setTextWidth(viewport()->width());
-}
-
-void ThreadView::resizeEvent(QResizeEvent *event)
-{
-    QTextBrowser::resizeEvent(event);
-    document()->setTextWidth(viewport()->width());
-    scrollToBottom();
 }

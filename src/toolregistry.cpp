@@ -157,7 +157,19 @@ ToolRegistry::~ToolRegistry() = default;
 void ToolRegistry::registerTool(AgentTool *tool)
 {
     if (tool && !tool->name().isEmpty()) {
+        // One tool per name: a second registration replaces the first, which is
+        // why getToolDefinitions() reports 1 entry (see
+        // test_toolregistry_utils::testRegisterSameToolTwice). Notify listeners
+        // so permission/UI caches do not keep the stale tool. Note the registry
+        // does NOT own tools and deliberately does not delete the replaced one -
+        // ownership stays with the caller (the plugin parents them).
+        const bool replacing = m_tools.contains(tool->name());
+
         m_tools[tool->name()] = tool;
+        if (replacing) {
+            emit toolUnregistered(tool->name());
+        }
+
         emit toolRegistered(tool->name());
     }
 }

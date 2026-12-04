@@ -64,9 +64,12 @@ private slots:
         // Verify hr tag exists between messages
         QVERIFY(html.contains("<hr"));
 
-        // Count hr tags - should be exactly 2 (before assistant and before user)
+        // Count hr tags. ThreadView only emits a separator *between* message
+        // blocks: the first block renders without a leading <hr> (m_isFirstMessage
+        // in appendUserMessage/appendAssistantMessage), so two messages produce
+        // exactly one divider, not two.
         int hrCount = html.count("<hr");
-        QCOMPARE(hrCount, 2);
+        QCOMPARE(hrCount, 1);
     }
 
     void testThinkingCollapsible()
@@ -104,8 +107,12 @@ private slots:
         int divClose = html.count("</div>");
         QCOMPARE(divOpen, divClose);
 
+        // Four message blocks (user/assistant/user/assistant) give 3 separators
+        // between messages -- the one above the very first block is suppressed by
+        // m_isFirstMessage -- plus one <hr> from each of the two showStreamingChunk()
+        // streams, which insert their own rule on the first chunk. 3 + 2 = 5.
         int hrCount = html.count("<hr");
-        QCOMPARE(hrCount, 6);
+        QCOMPARE(hrCount, 5);
 
         // Verify no orphaned tags
         QVERIFY(!html.contains("</div><br></div>"));
@@ -135,15 +142,18 @@ private slots:
 
         QString htmlDuring = threadView.toHtml();
         int hrCountDuring = htmlDuring.count("<hr");
-
-        QCOMPARE(hrCountDuring, 2);
+        // appendAssistantMessage() emits no leading <hr> for the first block,
+        // so the only rule present is the one showStreamingChunk() inserts on
+        // its first chunk. Five chunks must still yield exactly one rule.
+        QCOMPARE(hrCountDuring, 1);
 
         threadView.endStreaming();
-
+        // endStreaming() replaces the streamed range in place; it must neither
+        // add a separator nor duplicate the existing one.
         QString htmlAfter = threadView.toHtml();
         int hrCountAfter = htmlAfter.count("<hr");
 
-        QCOMPARE(hrCountAfter, 2);
+        QCOMPARE(hrCountAfter, 1);
     }
 
     void testUnicodeContent()

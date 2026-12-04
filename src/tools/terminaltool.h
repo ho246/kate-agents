@@ -82,7 +82,7 @@ public:
         QString description() const override {
         return QStringLiteral("Run a shell command (builds, tests, git, package managers, "
                     "pipelines). NOT for searching, reading, or listing files - "
-                    "use grep, read_file, and listdirectory instead.");
+                    "use grep, read_file, and list_directory instead.");
     }
 
 

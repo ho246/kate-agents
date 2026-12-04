@@ -85,33 +85,53 @@ public:
         }
 
         const QFileInfo rootInfo(searchPath);
-        if (!rootInfo.exists() || !rootInfo.isDir()) {
+        // A single file is a legitimate search target: the description tells the
+        // model to "pass a specific path/file when you know it". Only reject
+        // paths that do not exist or that are neither file nor directory.
+        const bool singleFile = rootInfo.isFile();
+        if (!rootInfo.exists()) {
             return QJsonObject{
-                {"error", i18n("Search directory does not exist: %1", searchPath)},
+                {"error", i18n("Path does not exist: %1", searchPath)},
+                {"success", false}
+            };
+        }
+        if (!singleFile && !rootInfo.isDir()) {
+            return QJsonObject{
+                {"error", i18n("Path is neither a file nor a directory: %1", searchPath)},
                 {"success", false}
             };
         }
 
-        const QDir rootDir(rootInfo.absoluteFilePath());
-        QJsonArray results;
+        // relativeFilePath() needs the containing directory when we are given a file.
+        const QDir rootDir(singleFile ? rootInfo.absolutePath() : rootInfo.absoluteFilePath());        QJsonArray results;
         int count = 0;
 
         const QStringList excludeDirs = {
             ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "dist", "build", "bin", "__pycache__"
         };
-        QDirIterator it(rootDir.absolutePath(),
-                        QStringList() << include,
-                        QDir::Files | QDir::Readable,
-                        QDirIterator::Subdirectories);
 
+        // Collect candidates first so the scan loop below stays unchanged: one
+        // file when a file was given, otherwise the recursive directory walk.
+        QStringList candidates;
+        if (singleFile) {
+            candidates << rootInfo.absoluteFilePath();
+        } else {
+            QDirIterator it(rootDir.absolutePath(),
+                            QStringList() << include,
+                            QDir::Files | QDir::Readable,
+                            QDirIterator::Subdirectories);
+            while (it.hasNext()) {
+                candidates << it.next();
+            }
+        }
         // Set when a match is found beyond maxResults, i.e. the result set below
         // is definitely incomplete. Scanning one match past the cap (rather
         // than assuming "count == maxResults means truncated") means an exactly
         // full result set reports truncated=false, which callers can trust.
         bool truncated = false;
 
-        while (it.hasNext()) {
-            const QFileInfo fileInfo(it.next());
+        for (const QString &candidatePath : candidates) {
+            const QFileInfo fileInfo(candidatePath);
             if (fileInfo.size() > kMaxFileBytes) {
                 continue;
             }

@@ -61,7 +61,12 @@ private slots:
         ConfigManager cm;
         QVERIFY(cm.getActiveProvider().isEmpty());
         QVERIFY(cm.getActiveModel().isEmpty());
-        QVERIFY(cm.getSystemPrompt().isEmpty());
+        // A built-in system prompt is shipped since 889643c, so it is not empty.
+        // Assert what actually matters: it is a real prompt for this plugin.
+        QVERIFY(!cm.getSystemPrompt().isEmpty());
+        QVERIFY(cm.getSystemPrompt().contains("Kate", Qt::CaseInsensitive));
+        QCOMPARE(cm.getMaxIterations(), 20);
+        QCOMPARE(cm.getMaxTokens(), 4096);
     }
 
     void testMultipleConfigChanges()

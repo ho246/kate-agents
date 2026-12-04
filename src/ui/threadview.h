@@ -44,8 +44,6 @@ public:
     
 protected:
     QString parseMarkdown(const QString &text);
-    void showEvent(QShowEvent *event) override;
-    void resizeEvent(QResizeEvent *event) override;
     void setSource(const QUrl &name);
     
 signals:
@@ -61,6 +59,7 @@ private:
     bool m_isFirstMessage = true;
     bool m_cursorVisible = true;
     std::vector<LLMMessage> m_allMessages;
+    void renderMessage(int index);
     QString escapeHtml(const QString &text) const;
     static QString escapeHtmlStatic(const QString &text);
     

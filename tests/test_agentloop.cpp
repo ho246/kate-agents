@@ -369,31 +369,28 @@ private slots:
     {
         MockLLMProvider provider;
         provider.simulateToolCall = true;
+        // chatStream() only returns a tool call while toolCallBudget > 0;
+        // without this the mock replies with plain text and no tool runs.
+        provider.toolCallBudget = 1;
         provider.mockToolCall.id = "call_123";
         provider.mockToolCall.name = "read_file";
         provider.mockToolCall.arguments = QJsonObject{{"path", "/test.cpp"}};
-        
+
         ToolRegistry registry;
         AgentLoop loop(&provider, &registry);
-        
+
         QSignalSpy spyToolStarted(&loop, &AgentLoop::toolCallStarted);
         QSignalSpy spyToolCompleted(&loop, &AgentLoop::toolCallCompleted);
-        
-        QString threadId = QStringLiteral("test-toolcall-%1").arg(QDateTime::currentMSecsSinceEpoch());
-        loop.createThread(threadId);
-        loop.addUserMessage(threadId, "Read /test.cpp");
-        
-        QTimer timer;
-        timer.setSingleShot(true);
-        timer.start(5000);
-        QObject::connect(&loop, &AgentLoop::turnCompleted, &timer, &QTimer::stop);
-        QObject::connect(&timer, &QTimer::timeout, &loop, &AgentLoop::abort);
-        
-        loop.executeTurn(threadId);
-        
-        QVERIFY2(spyToolStarted.count() > 0, "toolCallStarted should be emitted");
-        QVERIFY2(spyToolCompleted.count() > 0, "toolCallCompleted should be emitted");
+
+        // createThread() takes a *title*; the id is generated internally.
+        ConversationThread thread = loop.createThread();
+        loop.addUserMessage(thread.id, "Read /test.cpp");
+        loop.executeTurn(thread.id);
+
+        QCOMPARE(spyToolStarted.count(), 1);
+        QCOMPARE(spyToolCompleted.count(), 1);
     }
+
 
     void testDeleteThreadRemovesFromMemory()
     {
@@ -418,21 +415,22 @@ private slots:
         ToolRegistry registry;
         AgentLoop loop(&provider, &registry);
         
-        QString threadId = QStringLiteral("test-thinking-%1").arg(QDateTime::currentMSecsSinceEpoch());
-        loop.createThread(threadId);
-        
+        // createThread() takes a *title*; the id is generated internally.
+        ConversationThread thread = loop.createThread();
+        const QString threadId = thread.id;
+
         auto &threads = loop.getThreads();
         QVERIFY(threads.contains(threadId));
-        
+
         LLMMessage msg;
         msg.role = "assistant";
         msg.content = "Final answer";
         msg.thinking = "Let me think about this...";
         threads[threadId].messages.push_back(msg);
-        
+
         auto &messages = threads[threadId].messages;
         QVERIFY(messages.size() > 0);
-        QVERIFY2(messages[0].thinking == "Let me think about this...", "Thinking should be stored in message");
+        QCOMPARE(messages.last().thinking, QStringLiteral("Let me think about this..."));
     }
 
     // The budget is injected into the system prompt on the very first request

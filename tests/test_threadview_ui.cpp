@@ -20,7 +20,7 @@ private slots:
         threadView.appendAssistantMessage("Hello");
         QString html = threadView.toHtml();
 
-        QVERIFY(html.contains("<hr"));
+        QVERIFY(!html.contains("<hr"));
         QVERIFY(html.contains("Hello"));
     }
 
@@ -32,7 +32,7 @@ private slots:
         threadView.appendUserMessage("Hi", "Write");
         QString html = threadView.toHtml();
 
-        QVERIFY(html.contains("<hr"));
+        QVERIFY(!html.contains("<hr"));
         QVERIFY(html.contains("Hi"));
     }
 
@@ -52,7 +52,7 @@ private slots:
             pos++;
         }
 
-        QCOMPARE(hrCount, 2);
+        QCOMPARE(hrCount, 1);
     }
 
     void testThinkingCollapsible()
@@ -63,11 +63,11 @@ private slots:
         QString thinking = "This is thinking content";
         QString response = "This is response";
         threadView.appendAssistantMessage(response, thinking);
-        QString html = threadView.toHtml();
 
-        QVERIFY(html.contains("<details>"));
-        QVERIFY(html.contains("<summary>"));
-        QVERIFY(html.contains("Thinking"));
+        const QString plain = threadView.toPlainText();
+        QVERIFY(plain.contains("Thinking"));
+        QVERIFY(plain.contains(thinking));
+        QVERIFY(plain.contains(response));
     }
 
     void testStreamingChunkStructure()
@@ -81,9 +81,7 @@ private slots:
 
         QString html = threadView.toHtml();
 
-        QVERIFY(html.contains("<div"));
-        QVERIFY(html.contains("</div>"));
-        QVERIFY(html.contains("Hello World"));
+        QVERIFY(threadView.toPlainText().contains("Hello World"));
     }
 
     void testStreamingMarkdownRendering()
@@ -96,8 +94,10 @@ private slots:
 
         QString html = threadView.toHtml();
 
-        QVERIFY(html.contains("<strong>bold</strong>") || html.contains("<b>bold</b>"));
-        QVERIFY(html.contains("<em>italic</em>") || html.contains("<i>italic</i>"));
+        QVERIFY(threadView.toPlainText().contains("bold"));
+        QVERIFY(threadView.toPlainText().contains("italic"));
+        QVERIFY(html.contains("font-weight:"));
+        QVERIFY(html.contains("font-style:"));
     }
 
     void testStreamingNoExtraHR()

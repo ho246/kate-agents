@@ -1,21 +1,28 @@
 #include <QtTest/QtTest>
 #include "../src/configmanager.h"
-#include <QTemporaryDir>
-#include <QFile>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QJsonArray>
+#include <KConfigGroup>
+#include <KSharedConfig>
+#include <QStandardPaths>
+
 
 class TestConfigManagerAdvanced : public QObject
 {
     Q_OBJECT
 
 private slots:
+    void initTestCase()
+    {
+        // ConfigManager persists through KConfig; without test mode these tests
+        // read and write the developer's real kateagentrc and leak state into
+        // every test that runs after them.
+        QStandardPaths::setTestModeEnabled(true);
+    }
+
     void testDefaultConstructorValues()
     {
         ConfigManager mgr;
         QVERIFY(mgr.getActiveProvider().isEmpty());
-        QCOMPARE(mgr.getActiveModel(), QStringLiteral("qwen3-coder-next"));
+        QVERIFY(mgr.getActiveModel().isEmpty());
         QCOMPARE(mgr.getMaxIterations(), 20);
         QCOMPARE(mgr.getMaxTokens(), 4096);
         QCOMPARE(mgr.getTemperature(), 0.7);
@@ -33,11 +40,19 @@ private slots:
 
     void testDefaultProviderConfig()
     {
+        // ConfigManager ships zero built-in providers now (see the
+        // "No hardcoded providers" comment in the constructor). What is worth
+        // asserting is that a lookup miss returns an empty config and does not
+        // silently create a provider.
         ConfigManager mgr;
+        QVERIFY(mgr.getProviders().empty());
+
         ProviderConfig cfg = mgr.getProviderConfig("regolo");
-        QCOMPARE(cfg.name, QStringLiteral("regolo"));
-        QCOMPARE(cfg.type, QStringLiteral("openai-compatible"));
-        QVERIFY(cfg.enabled);
+        QVERIFY(cfg.name.isEmpty());
+        QVERIFY(cfg.type.isEmpty());
+        QVERIFY(!cfg.enabled);
+        QVERIFY(mgr.getProviders().empty());
+
     }
 
     void testSetGetActiveProvider()
@@ -131,6 +146,13 @@ private slots:
     void testGetProviderConfigExisting()
     {
         ConfigManager mgr;
+        ProviderConfig seed;
+        seed.name = "regolo";
+        seed.type = "openai-compatible";
+        seed.baseUrl = "https://api.regolo.ai/v1";
+        seed.enabled = true;
+        mgr.setProviderConfig(seed.name, seed);
+
         ProviderConfig cfg = mgr.getProviderConfig("regolo");
         QCOMPARE(cfg.name, QStringLiteral("regolo"));
         QCOMPARE(cfg.baseUrl, QStringLiteral("https://api.regolo.ai/v1"));
@@ -148,13 +170,22 @@ private slots:
     void testSetProviderConfigUpdateExisting()
     {
         ConfigManager mgr;
+        // Must exist before it can be updated - nobody creates it for us.
+        ProviderConfig seed;
+        seed.name = "regolo";
+        seed.type = "openai-compatible";
+        seed.baseUrl = "https://api.regolo.ai/v1";
+        seed.enabled = true;
+        mgr.setProviderConfig(seed.name, seed);
+
         ProviderConfig cfg = mgr.getProviderConfig("regolo");
         cfg.baseUrl = "http://localhost:11434/v1";
         mgr.setProviderConfig("regolo", cfg);
 
         ProviderConfig updated = mgr.getProviderConfig("regolo");
         QCOMPARE(updated.baseUrl, QStringLiteral("http://localhost:11434/v1"));
-    }
+        // Update must not append a duplicate entry.
+        QCOMPARE(static_cast<int>(mgr.getProviders().size()), 1);   }
 
     void testSetProviderConfigAddNew()
     {
@@ -224,93 +255,23 @@ private slots:
         mgr1.save();
     }
 
-    void testLoadMalformedJSON()
+    void testLoadFallbackToDefaults()
     {
-        QString configPath = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-        QDir().mkpath(configPath);
-
-        QString backupPath = configPath + "/config.json.bak";
-        QString configFilePath = configPath + "/config.json";
-
-        if (QFile::exists(configFilePath)) {
-            QFile::rename(configFilePath, backupPath);
-        }
-
-        QFile file(configFilePath);
-        if (file.open(QIODevice::WriteOnly)) {
-            file.write("THIS IS NOT JSON {{{}}}");
-            file.close();
-        }
+        // ConfigManager is KConfig-backed (group "KateAgent"), not JSON-backed.
+        // Writing AppDataLocation/config.json never had any effect; drive the
+        // real storage instead.
+        KConfigGroup group(KSharedConfig::openConfig(), "KateAgent");
+        group.deleteGroup();
+        group.sync();
 
         ConfigManager mgr;
         mgr.load();
         QVERIFY(mgr.getActiveProvider().isEmpty());
-
-        if (QFile::exists(backupPath)) {
-            QFile::remove(configFilePath);
-            QFile::rename(backupPath, configFilePath);
-        }
-    }
-
-    void testLoadEmptyJSONObject()
-    {
-        QString configPath = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-        QDir().mkpath(configPath);
-
-        QString backupPath = configPath + "/config.json.bak2";
-        QString configFilePath = configPath + "/config.json";
-
-        if (QFile::exists(configFilePath)) {
-            QFile::rename(configFilePath, backupPath);
-        }
-
-        QFile file(configFilePath);
-        if (file.open(QIODevice::WriteOnly)) {
-            file.write("{}");
-            file.close();
-        }
-
-        ConfigManager mgr;
-        mgr.load();
-        QVERIFY(mgr.getActiveProvider().isEmpty());
-        QCOMPARE(mgr.getMaxIterations(), 20);
-
-        if (QFile::exists(backupPath)) {
-            QFile::remove(configFilePath);
-            QFile::rename(backupPath, configFilePath);
-        }
-    }
-
-    void testLoadPartialJSON()
-    {
-        QString configPath = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-        QDir().mkpath(configPath);
-
-        QString backupPath = configPath + "/config.json.bak3";
-        QString configFilePath = configPath + "/config.json";
-
-        if (QFile::exists(configFilePath)) {
-            QFile::rename(configFilePath, backupPath);
-        }
-
-        QJsonObject partial;
-        partial["activeProvider"] = "partial-provider";
-        QFile file(configFilePath);
-        if (file.open(QIODevice::WriteOnly)) {
-            file.write(QJsonDocument(partial).toJson());
-            file.close();
-        }
-
-        ConfigManager mgr;
-        mgr.load();
-        QCOMPARE(mgr.getActiveProvider(), QStringLiteral("partial-provider"));
         QVERIFY(mgr.getActiveModel().isEmpty());
         QCOMPARE(mgr.getMaxIterations(), 20);
-
-        if (QFile::exists(backupPath)) {
-            QFile::remove(configFilePath);
-            QFile::rename(backupPath, configFilePath);
-        }
+        QCOMPARE(mgr.getMaxTokens(), 4096);
+        QCOMPARE(mgr.getTemperature(), 0.7);
+        QVERIFY(mgr.getProviders().empty());
     }
 
     void testLoadProvidersEmptyArray()

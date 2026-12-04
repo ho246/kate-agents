@@ -349,29 +349,34 @@ void AgentPanel::onDeleteMessage(int messageId)
     if (m_currentThreadId.isEmpty() || !m_agent) {
         return;
     }
-    
+
     auto threads = m_agent->getThreads();
     if (!threads.contains(m_currentThreadId)) {
         return;
     }
-    
+
     auto &messages = threads[m_currentThreadId].messages;
     if (messages.isEmpty()) {
         return;
     }
-    
+
     // Use the provided messageId as the index
     if (messageId < 0 || messageId >= messages.size()) {
         return;
     }
-    
+
     m_agent->deleteMessage(m_currentThreadId, messageId);
-    
+
     if (m_tabs->count() > 0) {
         ThreadView *threadView = qobject_cast<ThreadView*>(m_tabs->currentWidget());
         if (threadView) {
-            // Reload messages to reflect the deletion
-            threadView->loadMessages(m_agent->getThreads()[m_currentThreadId].messages);
+            // Re-read through the accessor instead of QMap::operator[]: the latter
+            // inserts a default-constructed entry when the key is missing, and
+            // handing messages out by reference races the tool worker thread.
+            auto updated = m_agent->getThreads();
+            if (updated.contains(m_currentThreadId)) {
+                threadView->loadMessages(updated[m_currentThreadId].messages);
+            }
         }
     }
 }
@@ -568,13 +573,15 @@ void AgentPanel::onTurnCompleted()
     
     QString thinking;
     QString content;
-    
+
     if (m_agent) {
-        auto &threads = m_agent->getThreads();
+        // Take a copy: getThreads() exposes the live store, which the tool worker
+        // thread and the provider callbacks append to while we are on the GUI thread.
+        auto threads = m_agent->getThreads();
         if (threads.contains(m_activeThreadId)) {
-            auto &messages = threads[m_activeThreadId].messages;
+            const auto &messages = threads[m_activeThreadId].messages;
             if (!messages.isEmpty()) {
-                auto &lastMsg = messages.last();
+                const auto &lastMsg = messages.last();
                 thinking = lastMsg.thinking;
                 content = lastMsg.content;
             }
@@ -612,13 +619,16 @@ void AgentPanel::onTitleGenerated(const QString &threadId, const QString &title)
     int index = m_tabHash.value(threadId, -1);
     if (index >= 0) {
         updateTabTitle(index, title);
-        // Update thread title via AgentLoop (single source of truth)
-        if (m_agent) {
-            auto threads = m_agent->getThreads();
-            if (threads.contains(threadId)) {
-                threads[threadId].title = title;
-                m_agent->setCurrentThread(threads[threadId]);
-            }
+    }
+
+    // Persist the title without going through setCurrentThread(): that slot emits
+    // threadUpdated, whose handler re-renders the whole conversation, which is a
+    // pure waste here because a title change does not alter any message.
+    if (m_agent) {
+        auto threads = m_agent->getThreads();
+        if (threads.contains(threadId) && threads[threadId].title != title) {
+            threads[threadId].title = title;
+            m_agent->setCurrentThread(threads[threadId]);
         }
     }
 }
@@ -641,6 +651,15 @@ void AgentPanel::onError(const QString &error)
 void AgentPanel::onRunningChanged(bool running)
 {
     m_inputBar->setRunningState(running);
+
+    if (!running) {
+        // While a turn is in flight the incremental streaming/tool path is the
+        // authoritative renderer and onThreadUpdated() suppresses full rebuilds.
+        // The requests coalesced during the turn are therefore already on screen;
+        // drop them so a stale id cannot force an expensive rebuild later.
+        m_pendingRenderThreads.clear();
+        m_renderPending = false;
+    }
 }
 
 void AgentPanel::onPermissionRequested(const QString &toolName, const QJsonObject &args)
@@ -726,18 +745,44 @@ void AgentPanel::onThreadUpdated(const QString &threadId)
     if (!m_agent || threadId.isEmpty()) {
         return;
     }
-    
-    // Get thread from AgentLoop (single source of truth)
-    auto threads = m_agent->getThreads();
-    if (!threads.contains(threadId)) {
+
+    // Coalesce bursts of threadUpdated() into a single trailing re-render, and
+    // never re-enter a render from inside one (renderThread() can emit signals
+    // that come straight back here).
+    m_pendingRenderThreads.insert(threadId);
+    if (m_rendering) {
+        m_renderPending = true;
         return;
     }
-    ConversationThread thread = threads[threadId];
-    int index = m_tabHash.value(threadId, -1);
-    if (index >= 0) {
-        ThreadView *threadView = qobject_cast<ThreadView*>(m_tabs->widget(index));
-        if (threadView) {
-            threadView->renderThread(thread.messages);
-        }
+
+    // During a turn the streaming path already paints the assistant text and the
+    // tool callbacks append incrementally, so a full rebuild would only duplicate
+    // that work (and, before the endStreaming() fix, corrupt the document).
+    if (m_agent->isRunning()) {
+        return;
     }
+
+    m_rendering = true;
+    do {
+        m_renderPending = false;
+        const QSet<QString> pending = m_pendingRenderThreads;
+        m_pendingRenderThreads.clear();
+
+        for (const QString &pendingId : pending) {
+            auto threads = m_agent->getThreads();
+            if (!threads.contains(pendingId)) {
+                continue;
+            }
+            const ConversationThread thread = threads[pendingId];
+            const int index = m_tabHash.value(pendingId, -1);
+            if (index < 0) {
+                continue;
+            }
+            ThreadView *threadView = qobject_cast<ThreadView*>(m_tabs->widget(index));
+            if (threadView) {
+                threadView->renderThread(thread.messages);
+            }
+        }
+    } while (m_renderPending);
+    m_rendering = false;
 }

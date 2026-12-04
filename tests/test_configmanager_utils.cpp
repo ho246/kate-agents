@@ -45,9 +45,14 @@ private slots:
         QVERIFY(cm.getActiveModel().isEmpty());
     }
 
-    void testSystemPromptEmptyByDefault()
+    void testSystemPromptPresentByDefault()
     {
         ConfigManager cm;
+        // Renamed: the default is a non-empty built-in prompt. Use the setter
+        // test below to check the empty case.
+        QVERIFY(!cm.getSystemPrompt().isEmpty());
+
+        cm.setSystemPrompt(QString());
         QVERIFY(cm.getSystemPrompt().isEmpty());
     }
 

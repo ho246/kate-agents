@@ -18,7 +18,7 @@ class FindPathTool : public AgentTool
 public:
     explicit FindPathTool(QObject *parent = nullptr, ProjectSandbox *sandbox = nullptr) : AgentTool(parent), m_sandbox(sandbox) {}
 
-    QString name() const override { return "findpath"; }
+    QString name() const override { return "find_path"; }
     QString description() const override {
         return QStringLiteral("Find files or directories by name using a glob pattern "
                               "(e.g. *.cpp). Searches recursively from the project root, "
@@ -93,7 +93,7 @@ public:
 
         if (!m_sandbox) {
             return QJsonObject{
-                {"error", i18n("findpath is not configured with a project sandbox")},
+                {"error", i18n("find_path is not configured with a project sandbox")},
                 {"success", false}
             };
         }

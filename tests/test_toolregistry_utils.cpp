@@ -63,7 +63,7 @@ private slots:
         ToolRegistry registry;
         registry.registerTool(new ReadFileTool());
         registry.registerTool(new ReadFileTool());
-        QVERIFY(registry.getToolDefinitions().size() == 2);
+        QVERIFY(registry.getToolDefinitions().size() == 1);
     }
 
     void testClearTools()

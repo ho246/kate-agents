@@ -35,9 +35,9 @@ void PermissionManager::clearToolPolicy(const QString &toolName)
     m_policyOverrides.remove(toolName);
 }
 
-PermissionPolicy PermissionManager::getToolPolicy(const QString &toolName) const
+// Caller must already hold m_mutex (QMutex here is not recursive).
+PermissionPolicy PermissionManager::getToolPolicyLocked(const QString &toolName) const
 {
-    QMutexLocker locker(&m_mutex);
     if (m_policyOverrides.contains(toolName)) {
         return m_policyOverrides.value(toolName);
     }
@@ -47,43 +47,35 @@ PermissionPolicy PermissionManager::getToolPolicy(const QString &toolName) const
     return m_defaultPolicy;
 }
 
+PermissionPolicy PermissionManager::getToolPolicy(const QString &toolName) const
+{
+    QMutexLocker locker(&m_mutex);
+    return getToolPolicyLocked(toolName);
+}
+
 bool PermissionManager::requiresConfirmation(const QString &toolName) const
 {
     return getToolPolicy(toolName) == PermissionPolicy::Confirm;
 }
 
-bool PermissionManager::isAllowed(const QString &toolName)
+bool PermissionManager::isAllowed(const QString &toolName) const
 {
-    // Resolve the policy *before* taking the lock: getToolPolicy() locks too,
-    // and QMutex is not recursive.
-    const PermissionPolicy policy = getToolPolicy(toolName);
+    // Pure query: read the standing session answer without consuming it.
+    // One approval authorises as many checks as the caller wants to make;
+    // the one-invocation-per-verdict rule lives in requestPermission(),
+    // which is what ToolRegistry actually gates execution on.
+    QMutexLocker locker(&m_mutex);
 
-    if (policy == PermissionPolicy::Deny) {
-        QMutexLocker locker(&m_mutex);
-        m_granted.remove(toolName);
-        m_denied.remove(toolName);
+    if (m_denied.contains(toolName)) {
         return false;
     }
-
-    // Consume a one-shot answer, whichever way it went.
-    bool answered = false;
-    bool value = false;
-    {
-        QMutexLocker locker(&m_mutex);
-        if (m_denied.remove(toolName) > 0) {
-            answered = true;
-            value = false;
-        } else if (m_granted.remove(toolName) > 0) {
-            answered = true;
-            value = true;
-        }
-    }
-    if (answered) {
-        return value;
+    if (m_granted.contains(toolName)) {
+        return true;
     }
 
-    // No ticket left: only an explicit Allow override runs unattended.
-    return policy == PermissionPolicy::Allow;
+    // No standing answer: only an explicit Allow override runs unattended,
+    // and Confirm/Deny both mean not-without-asking.
+    return getToolPolicyLocked(toolName) == PermissionPolicy::Allow;
 }
 
 void PermissionManager::setPermissionUiActive(bool active)
@@ -184,6 +176,7 @@ void PermissionManager::grantPermission(const QString &toolName)
 {
     {
         QMutexLocker locker(&m_mutex);
+        m_denied.remove(toolName);
         m_granted[toolName] = true;
         if (!m_pendingTool.isEmpty() && m_pendingTool == toolName) {
             m_permissionGranted = true;
@@ -196,6 +189,7 @@ void PermissionManager::denyPermission(const QString &toolName)
 {
     {
         QMutexLocker locker(&m_mutex);
+        m_granted.remove(toolName);
         m_denied[toolName] = true;
         if (!m_pendingTool.isEmpty() && m_pendingTool == toolName) {
             m_permissionGranted = false;

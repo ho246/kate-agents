@@ -14,7 +14,7 @@ class CreateDirectoryTool : public AgentTool
 public:
     explicit CreateDirectoryTool(QObject *parent = nullptr) : AgentTool(parent) {}
 
-    QString name() const override { return "createdirectory"; }
+    QString name() const override { return "create_directory"; }
 
     QString description() const override {
         return i18n("Create a new directory - takes path, creates parent dirs if needed");

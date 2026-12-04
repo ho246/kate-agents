@@ -188,12 +188,25 @@ private slots:
     void testRequestPermissionEmitsSignal()
     {
         PermissionManager pm;
+        pm.setPermissionUiActive(true);   // otherwise it fails closed, no signal
+
         QSignalSpy spy(&pm, &PermissionManager::permissionRequested);
 
-        pm.requestPermission("tool_a");
+        // Act as the UI: answer from inside the signal so the wait loop exits.
+        QString requestedTool;
+        QObject::connect(&pm, &PermissionManager::permissionRequested,
+                         &pm, [&pm, &requestedTool](const QString &tool, const QJsonObject &) {
+                             requestedTool = tool;
+                             pm.grantPermission(tool);
+                         });
+
+        QVERIFY(pm.requestPermission("tool_a"));
+
         QCOMPARE(spy.count(), 1);
         QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("tool_a"));
+        QCOMPARE(requestedTool, QStringLiteral("tool_a"));
     }
+
 
     void testGrantEmitsSignal()
     {

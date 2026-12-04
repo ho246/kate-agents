@@ -39,13 +39,20 @@ public:
     bool requiresConfirmation(const QString &toolName) const;
 
     /**
-     * Returns true if the tool may run right now.
+     * Returns true if the tool has a standing session approval.
      *
-     * A one-shot grant is *consumed* by this call: one approval authorises
-     * exactly one invocation. Once consumed, the next call returns false unless
-     * the tool's policy is Allow, so the caller must ask the user again.
+     * Pure query: it never consumes or discards a recorded answer, so it is
+     * safe to call repeatedly (logging, UI state, guards, retries).
+     *
+     * Precedence: a session answer (grant or deny) recorded since the last
+     * clearSessionPermissions() wins over the policy; otherwise the tool policy
+     * decides, so only an explicit Allow runs unattended.
+     *
+     * This is NOT the gate the tool executor uses: ToolRegistry calls
+     * requestPermission(), which asks the user and returns the verdict for
+     * that single invocation. isAllowed() reports standing state only.
      */
-    bool isAllowed(const QString &toolName);
+    bool isAllowed(const QString &toolName) const;
 
     /**
      * Blocks the calling thread until the user answers.
@@ -85,10 +92,13 @@ signals:
     void permissionDenied(const QString &toolName);
 
 private:
+    /** Policy lookup for callers that already hold m_mutex. */
+    PermissionPolicy getToolPolicyLocked(const QString &toolName) const;
+
     mutable QMutex m_mutex;
 
-    QMap<QString, bool> m_granted;   // one-shot approvals, consumed on use
-    QMap<QString, bool> m_denied;    // one-shot denials, consumed on use
+    QMap<QString, bool> m_granted;   // standing session approvals, cleared explicitly
+    QMap<QString, bool> m_denied;    // standing session denials, cleared explicitly
     QMap<QString, PermissionPolicy> m_policyOverrides;  // key "" == global
 
     PermissionPolicy m_defaultPolicy = PermissionPolicy::Confirm;

@@ -319,7 +319,7 @@ private slots:
         cfg.enabled = true;
         mgr.setProviderConfig("custom", cfg);
 
-        QCOMPARE(static_cast<int>(mgr.getProviders().size()), 2);
+        QCOMPARE(static_cast<int>(mgr.getProviders().size()), 1);
 
         ProviderConfig retrieved = mgr.getProviderConfig("custom");
         QCOMPARE(retrieved.name, QStringLiteral("custom"));

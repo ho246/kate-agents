@@ -16,7 +16,7 @@ class ListDirectoryTool : public AgentTool
 public:
     explicit ListDirectoryTool(QObject *parent = nullptr) : AgentTool(parent) {}
 
-    QString name() const override { return "listdirectory"; }
+    QString name() const override { return "list_directory"; }
 
         QString description() const override {
         return QStringLiteral("List directory contents (non-recursive by default). Do not "

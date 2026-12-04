@@ -146,6 +146,10 @@ private:
     QHash<QString, int> m_tabHash;  // threadId → tab index for O(1) lookups
     QPointer<ThinkingPopup> m_thinkingPopup;
     bool m_thinkingPopupShownForTurn = false;
+    // Re-entrancy / coalescing guards for the expensive full re-render path.
+    bool m_rendering = false;
+    bool m_renderPending = false;
+    QSet<QString> m_pendingRenderThreads;
 };
 
 #endif
