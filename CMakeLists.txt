@@ -106,6 +106,8 @@ set(PROJECT_SOURCES
     src/ui/diffpreviewdialog.cpp
     src/ui/thinkingpopup.h
     src/ui/thinkingpopup.cpp
+    src/ui/literaturepop.h
+    src/ui/literaturepopup.cpp
 )
 
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/plugins)

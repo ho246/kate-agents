@@ -9,6 +9,8 @@
 #include <KSharedConfig>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
+#include <QCheckBox>
+#include <QSignalBlocker>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -74,6 +76,22 @@ AgentConfigPage::AgentConfigPage(QWidget *parent, KateAgentPlugin *plugin)
         layout->addLayout(hl);
     }
 
+    // Docling Ingestion
+    {
+        m_useDoclingCheckBox = new QCheckBox(i18n("Enable Docling ingestion"), this);
+        m_useDoclingCheckBox->setToolTip(i18n("Send PDFs to a Docling server for layout-aware "
+                                             "extraction, including formula LaTeX."));
+        layout->addWidget(m_useDoclingCheckBox);
+
+        auto *hl = new QHBoxLayout;
+        auto label = new QLabel(i18n("Docling Server URL"));
+        hl->addWidget(label);
+        m_doclingUrlEdit = new QLineEdit(this);
+        m_doclingUrlEdit->setPlaceholderText(QStringLiteral("http://localhost:5001"));
+        hl->addWidget(m_doclingUrlEdit);
+        layout->addLayout(hl);
+    }
+
     layout->addStretch();
     
     // Info/Error label
@@ -89,6 +107,11 @@ AgentConfigPage::AgentConfigPage(QWidget *parent, KateAgentPlugin *plugin)
     connect(m_systemPromptEdit, &QTextEdit::textChanged, this, &AgentConfigPage::changed);
     connect(m_apiKeyEdit, &QLineEdit::textEdited, this, &AgentConfigPage::changed);
     connect(m_baseUrlEdit, &QLineEdit::textEdited, this, &AgentConfigPage::changed);
+    connect(m_useDoclingCheckBox, &QCheckBox::toggled, this, &AgentConfigPage::updateDoclingUrlEnabled);
+    connect(m_useDoclingCheckBox, &QCheckBox::toggled, this, &AgentConfigPage::changed);
+    connect(m_doclingUrlEdit, &QLineEdit::textEdited, this, &AgentConfigPage::changed);
+
+    updateDoclingUrlEnabled();
 }
 
 void AgentConfigPage::fetchModelList()
@@ -196,6 +219,8 @@ void AgentConfigPage::apply()
     group.writeEntry("Model", m_modelComboBox->currentText());
     group.writeEntry("Models", modelNames);
     group.writeEntry("SystemPrompt", m_systemPromptEdit->toPlainText());
+    group.writeEntry("UseDocling", m_useDoclingCheckBox->isChecked());
+    group.writeEntry("DoclingUrl", m_doclingUrlEdit->text().trimmed());
     group.sync();
 
     // Reload config and update provider
@@ -220,6 +245,13 @@ void AgentConfigPage::defaults()
         m_modelComboBox->setCurrentIndex(0);
     }
     m_systemPromptEdit->setPlainText("You are a helpful coding assistant. Provide concise, accurate code and explanations.");
+
+    {
+        const QSignalBlocker blocker(m_useDoclingCheckBox);
+        m_useDoclingCheckBox->setChecked(Defaults::UseDocling);
+    }
+    m_doclingUrlEdit->setText(Defaults::DoclingUrl);
+    updateDoclingUrlEnabled();
 }
 
 void AgentConfigPage::reset()
@@ -244,6 +276,15 @@ void AgentConfigPage::loadSettings()
         m_systemPromptEdit->setPlainText(systemPrompt);
     }
     
+    const bool useDocling = group.readEntry("UseDocling", Defaults::UseDocling);
+    const QString doclingUrl = group.readEntry("DoclingUrl", Defaults::DoclingUrl);
+    {
+        const QSignalBlocker blocker(m_useDoclingCheckBox);
+        m_useDoclingCheckBox->setChecked(useDocling);
+    }
+    m_doclingUrlEdit->setText(doclingUrl);
+    updateDoclingUrlEnabled();
+
     fetchModelList();
 }
 
@@ -267,4 +308,9 @@ void AgentConfigPage::updateSettings()
 {
     // Emitting the base class signal for config changes
     KTextEditor::ConfigPage::changed();
+}
+
+void AgentConfigPage::updateDoclingUrlEnabled()
+{
+    m_doclingUrlEdit->setEnabled(m_useDoclingCheckBox->isChecked());
 }

@@ -1,4 +1,5 @@
 #include "agentpanel.h"
+#include "literaturepop.h"
 #include "../agentloop.h"
 #include "../toolregistry.h"
 #include "../llmprovider.h"
@@ -14,8 +15,6 @@
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QPushButton>
-#include <QStandardPaths>
-#include <QDir>
 #include <QJsonDocument>
 #include <QDate>
 #include <QRegularExpression>
@@ -106,6 +105,10 @@ void AgentPanel::setupUi()
     
     m_inputBar = new InputBar(this);
     mainLayout->addWidget(m_inputBar, 1);
+
+    if (m_config) {
+        m_inputBar->setDoclingEnabled(m_config->useDocling());
+    }
     
     if (m_agent) {
         m_inputBar->setAgentLoop(m_agent);
@@ -125,6 +128,8 @@ void AgentPanel::connectSignals()
     connect(m_inputBar, &InputBar::stopRequested, this, &AgentPanel::onStopRequested);
     connect(m_inputBar, &InputBar::modelChanged, this, &AgentPanel::onModelChanged);
     connect(m_inputBar, &InputBar::systemPromptChanged, this, &AgentPanel::onSystemPromptChanged);
+    connect(m_inputBar, &InputBar::retryRequested, this, &AgentPanel::onRetryRequested);
+    connect(m_inputBar, &InputBar::literatureRequested, this, &AgentPanel::onLiteratureRequested);
     connect(m_tabs, &QTabWidget::tabCloseRequested, this, &AgentPanel::onTabCloseRequested);
     connect(m_tabs, &QTabWidget::currentChanged, this, &AgentPanel::onCurrentTabChanged);
     connect(m_agent, &AgentLoop::thinkingChunk, this, &AgentPanel::onThinkingChunk);
@@ -146,6 +151,10 @@ void AgentPanel::connectSignals()
     if (m_permissions) {
         connect(m_permissions, &PermissionManager::permissionRequested, 
                 this, &AgentPanel::onPermissionRequested);
+    }
+
+    if (m_config) {
+        connect(m_config, &ConfigManager::configChanged, this, &AgentPanel::reloadDoclingState);
     }
     
     // Listen for settings changes from config page
@@ -459,6 +468,46 @@ void AgentPanel::onStopRequested()
     }
 }
 
+void AgentPanel::reloadDoclingState()
+{
+    if (m_inputBar && m_config) {
+        m_inputBar->setDoclingEnabled(m_config->useDocling());
+    }
+}
+
+void AgentPanel::onRetryRequested()
+{
+    if (!m_agent || m_currentThreadId.isEmpty() || m_agent->isRunning())
+        return;
+    m_agent->executeTurn(m_currentThreadId, m_inputBar->currentModel());
+}
+
+void AgentPanel::onLiteratureRequested()
+{
+    // Re-use an already open popup instead of stacking a second one.
+    if (m_literaturePopup) {
+        m_literaturePopup->raise();
+        m_literaturePopup->activateWindow();
+        return;
+    }
+
+    auto *popup = new LiteraturePopup(this);
+    popup->setAttribute(Qt::WA_DeleteOnClose);
+    m_literaturePopup = popup;
+
+    connect(popup, &LiteraturePopup::entriesAccepted,
+            this, &AgentPanel::onLiteratureAccepted);
+
+    popup->open();
+}
+
+void AgentPanel::onLiteratureAccepted(const QStringList &entries)
+{
+    // The selected literature entries are not consumed yet - this is where a
+    // later development stage will hand them to the agent / Docling backend.
+    Q_UNUSED(entries)
+}
+
 void AgentPanel::onModelChanged(const QString &model)
 {
     m_config->setActiveModel(model);
@@ -644,7 +693,8 @@ void AgentPanel::onError(const QString &error)
         }
     }
     if (m_inputBar && (!m_agent || !m_agent->isRunning())) {
-        m_inputBar->setRunningState(false);
+        // m_inputBar->setRunningState(false);
+        m_inputBar->showErrorWithRetry(error);   // instead of setRunningState(false)
     }
 }
 

@@ -5,6 +5,7 @@
 #include <QLineEdit>
 #include <QTextEdit>
 #include <QComboBox>
+#include <QCheckBox>
 #include <QLabel>
 #include <QNetworkAccessManager>
 
@@ -33,12 +34,15 @@ private:
     void loadSettings();
     void changed();
     void updateSettings();
+    void updateDoclingUrlEnabled();
 
     KateAgentPlugin *m_plugin;
     QLineEdit *m_apiKeyEdit;
     QLineEdit *m_baseUrlEdit;
     QComboBox *m_modelComboBox;
     QTextEdit *m_systemPromptEdit;
+    QCheckBox *m_useDoclingCheckBox;
+    QLineEdit *m_doclingUrlEdit;
     QLabel *m_infoLabel;
     QNetworkAccessManager *m_networkManager;
     QString m_savedModel;  // Model saved from settings to be selected after model list loads

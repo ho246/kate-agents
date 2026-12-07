@@ -3,6 +3,7 @@
 
 #include <QWidget>
 #include <QTextEdit>
+#include <QTextCursor>
 #include <QPushButton>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
@@ -25,6 +26,7 @@ public:
 
     QString text() const { return m_inputEdit->toPlainText(); }
     void clear() { m_inputEdit->clear(); }
+    void setText(const QString &text) { m_inputEdit->setPlainText(text); m_inputEdit->moveCursor(QTextCursor::End); m_inputEdit->setFocus(); }
     void setEnabled(bool enabled) { m_inputEdit->setEnabled(enabled); m_sendButton->setEnabled(enabled); }
     
     void setModels(const QStringList &models);
@@ -38,10 +40,12 @@ public:
     void setCurrentModelIndex(int index) { if (index >= 0 && index < m_modelCombo->count()) m_modelCombo->setCurrentIndex(index); }
     void setRunningState(bool running);
     void setSystemPrompt(const QString &prompt);
+    void setDoclingEnabled(bool enabled);
     QString currentProfile() const { return m_profileCombo->currentText(); }
     QSize minimumSizeHint() const override;
     QSize sizeHint() const override;
     void setAgentLoop(AgentLoop *agentLoop) { m_agentLoop = agentLoop; }
+    void showErrorWithRetry(const QString &error);
 
 signals:
     void sendMessage(const QString &message);
@@ -49,6 +53,7 @@ signals:
     void modelChanged(const QString &model);
     void systemPromptChanged(const QString &prompt);
     void retryRequested();
+    void literatureRequested();
 
 private slots:
     void onSendClicked();
@@ -62,9 +67,9 @@ private:
     void showAutocompletePopup(int atIndex);
     void findFilesRecursive(const QDir &dir, const QString &prefix, QStringList &result, int depth);
     void insertFilePath(const QString &filePath);
-    void showErrorWithRetry(const QString &error);
     
     QTextEdit *m_inputEdit;
+    QPushButton *m_literatureButton;
     QPushButton *m_sendButton;
     QPushButton *m_retryButton;
     QComboBox *m_modelCombo;
@@ -74,6 +79,7 @@ private:
     QLabel *m_loadingIndicator;
     QTimer *m_loadingTimer;
     bool m_isRunning;
+    bool m_doclingEnabled = false;
     int m_loadingDotCount;
     bool m_retryVisible;
     QString m_systemPrompt;

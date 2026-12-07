@@ -19,6 +19,8 @@ namespace Defaults {
     inline const int MaxTokens = 4096;
     inline const bool BufferContextEnabled = true;
     inline const bool PanelVisible = false;
+    inline const bool UseDocling = false;
+    inline const QString DoclingUrl = QStringLiteral("http://localhost:5001");
 }
 
 struct ProviderConfig {
@@ -71,6 +73,12 @@ public:
     bool panelVisible() const { return m_panelVisible; }
     void setPanelVisible(bool visible) { m_panelVisible = visible; }
 
+    bool useDocling() const { return m_useDocling; }
+    void setUseDocling(bool enabled) { m_useDocling = enabled; }
+
+    QString doclingUrl() const { return m_doclingUrl; }
+    void setDoclingUrl(const QString &url) { m_doclingUrl = url; }
+
 signals:
     void configChanged();
 
@@ -84,6 +92,8 @@ private:
     std::vector<ProviderConfig> m_providers;
     bool m_bufferContextEnabled = true;
     bool m_panelVisible = false;
+    bool m_useDocling = Defaults::UseDocling;
+    QString m_doclingUrl = Defaults::DoclingUrl;
 };
 
 #endif

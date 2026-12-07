@@ -46,6 +46,8 @@ void ConfigManager::load()
     m_systemPrompt = group.readEntry("SystemPrompt", m_systemPrompt);
     m_panelVisible = group.readEntry("PanelVisible", false);
     m_bufferContextEnabled = group.readEntry("BufferContextEnabled", true);
+    m_useDocling = group.readEntry("UseDocling", Defaults::UseDocling);
+    m_doclingUrl = group.readEntry("DoclingUrl", Defaults::DoclingUrl);
     
     // Load providers
     m_providers.clear();
@@ -83,6 +85,8 @@ void ConfigManager::load()
             }
         }
     }
+
+    emit configChanged();
 }
 
 void ConfigManager::save()
@@ -98,6 +102,8 @@ void ConfigManager::save()
     group.writeEntry("SystemPrompt", m_systemPrompt);
     group.writeEntry("PanelVisible", m_panelVisible);
     group.writeEntry("BufferContextEnabled", m_bufferContextEnabled);
+    group.writeEntry("UseDocling", m_useDocling);
+    group.writeEntry("DoclingUrl", m_doclingUrl);
     
     // Save providers
     group.writeEntry("ProviderCount", static_cast<int>(m_providers.size()));

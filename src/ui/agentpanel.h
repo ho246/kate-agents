@@ -24,6 +24,7 @@ class ConfigManager;
 class PermissionManager;
 class InputBar;
 class ThreadView;
+class LiteraturePopup;
 class ConversationThread;
 
 // Custom TabBar to handle middle-click (wheel click) to close tabs
@@ -97,6 +98,7 @@ public slots:
     void onSendMessage(const QString &message);
     void onStopRequested();
     void onModelChanged(const QString &model);
+    void reloadDoclingState();
 
 private slots:
     void onResponseStarted();
@@ -117,6 +119,9 @@ private slots:
     void renameChatTab(int index);
     void onTitleGenerated(const QString &threadId, const QString &title);
     void onThinkingChunk(const QString &chunk);
+    void onLiteratureRequested();
+    void onLiteratureAccepted(const QStringList &entries);
+    void onRetryRequested();
 
 private:
     // Methods
@@ -146,6 +151,7 @@ private:
     QHash<QString, int> m_tabHash;  // threadId → tab index for O(1) lookups
     QPointer<ThinkingPopup> m_thinkingPopup;
     bool m_thinkingPopupShownForTurn = false;
+    QPointer<LiteraturePopup> m_literaturePopup;
     // Re-entrancy / coalescing guards for the expensive full re-render path.
     bool m_rendering = false;
     bool m_renderPending = false;

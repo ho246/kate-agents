@@ -395,6 +395,21 @@ target_link_libraries(test_diffpreviewdialog
 )
 add_test(NAME test_diffpreviewdialog COMMAND test_diffpreviewdialog)
 
+# LiteraturePopup test
+add_executable(test_literaturepopup test_literaturepopup.cpp ../src/ui/literaturepop.h ../src/ui/literaturepopup.cpp)
+set_target_properties(test_literaturepopup PROPERTIES AUTOMOC ON)
+target_include_directories(test_literaturepopup PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_literaturepopup
+    Qt6::Test
+    Qt6::Core
+    Qt6::Widgets
+    Qt6::Concurrent
+    Qt6::Network
+    KF6::I18n
+    KF6::ConfigCore
+)
+add_test(NAME test_literaturepopup COMMAND test_literaturepopup)
+
 # GrepTool test
 add_executable(test_grep_tool test_grep_tool.cpp
     ../src/toolregistry.cpp

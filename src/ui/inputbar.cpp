@@ -63,6 +63,13 @@ InputBar::InputBar(QWidget *parent)
     bottomRow->addWidget(m_retryButton);
     
 
+    m_literatureButton = new QPushButton(i18n("Literature"), this);
+    m_literatureButton->setToolTip(i18n("Open Literature Management Dialog"));
+    m_literatureButton->setStyleSheet("QPushButton { background-color: palette(button); color: palette(button-text); border: 1px solid palette(mid); border-radius: 4px; padding: 6px 12px; } QPushButton:hover { background-color: palette(light); } QPushButton:disabled { background-color: palette(mid); color: palette(midtext); }");
+    m_literatureButton->setVisible(false);
+    connect(m_literatureButton, &QPushButton::clicked, this, &InputBar::literatureRequested);
+    bottomRow->addWidget(m_literatureButton);
+
     m_sendButton = new QPushButton(i18n("Send"), this);
     m_sendButton->setStyleSheet("QPushButton { background-color: palette(button); color: palette(button-text); border: 1px solid palette(mid); border-radius: 4px; padding: 6px 16px; font-weight: bold; } QPushButton:hover { background-color: palette(light); } QPushButton:disabled { background-color: palette(mid); color: palette(midtext); }");
     connect(m_sendButton, &QPushButton::clicked, this, &InputBar::onSendClicked);
@@ -122,18 +129,26 @@ void InputBar::onTextChanged()
     m_filePopup->hide();
 }
 
+void InputBar::setDoclingEnabled(bool enabled)
+{
+    m_doclingEnabled = enabled;
+    m_literatureButton->setVisible(enabled && !m_isRunning);
+}
+
 void InputBar::setRunningState(bool running)
 {
     m_isRunning = running;
     
     if (running) {
         m_sendButton->setVisible(false);
+        m_literatureButton->setVisible(false);
         m_loadingIndicator->setVisible(true);
         m_loadingTimer->start();
         m_loadingDotCount = 0;
         m_retryButton->setVisible(false);
     } else {
         m_sendButton->setVisible(true);
+        m_literatureButton->setVisible(m_doclingEnabled);
         m_loadingIndicator->setVisible(false);
         m_loadingTimer->stop();
         m_sendButton->setText(i18n("Send"));
@@ -152,6 +167,7 @@ void InputBar::showErrorWithRetry(const QString &error)
     m_loadingIndicator->setVisible(false);
     m_sendButton->setText(i18n("Send"));
     m_retryButton->setVisible(true);
+    m_literatureButton->setVisible(m_doclingEnabled);
     m_inputEdit->setEnabled(true);
     m_inputEdit->setFocus();
     onTextChanged();
