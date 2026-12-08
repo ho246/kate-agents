@@ -1,33 +1,63 @@
-#include "literaturepop.h"
+#include "literaturepopup.h"
+#include "literatureingester.h"
+#include "literaturestore.h"
 
 #include <KLocalizedString>
 
 #include <QAbstractItemView>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
 #include <QListWidgetItem>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QStandardPaths>
 #include <QVBoxLayout>
 
-LiteraturePopup::LiteraturePopup(QWidget *parent)
+namespace {
+
+// Item data role storing the literature document id, so a selection can be
+// mapped back to a stored paper without parsing the display text.
+constexpr int DocumentIdRole = Qt::UserRole + 1;
+
+QString displayTextForDocument(const LiteratureDocument &doc)
+{
+    if (doc.year > 0) {
+        return QStringLiteral("%1 (%2)").arg(doc.title, QString::number(doc.year));
+    }
+    return doc.title;
+}
+
+} // namespace
+
+LiteraturePopup::LiteraturePopup(QWidget *parent, LiteratureStore *store)
     : QDialog(parent)
+    , m_store(store)
 {
     setupUi();
 
-    // Placeholder content. Later development stages may call setEntries()
-    // with an arbitrary (potentially much larger) list.
-    setEntries(QStringList{
-        i18n("test 1"),
-        i18n("test 2"),
-        i18n("test 3"),
-        i18n("test 4"),
-        i18n("test 5"),
-    });
+    // Fill the list from the library. setStore() also handles the status of the
+    // upload button, so a caller that only passes a store in the constructor
+    // gets the same state as one that calls setStore() afterwards.
+    if (storeAvailable()) {
+        reloadFromStore();
+        updateUploadState();
+    } else {
+        // No database reachable: keep the popup usable for picking nothing and
+        // tell the user how to get content in.
+        showEmptyPlaceholder();
+    }
 }
 
-LiteraturePopup::~LiteraturePopup() = default;
+LiteraturePopup::~LiteraturePopup()
+{
+    if (m_ownsIngester) {
+        delete m_ingester;
+    }
+}
 
 void LiteraturePopup::setupUi()
 {
@@ -51,6 +81,8 @@ void LiteraturePopup::setupUi()
     m_hintLabel = new QLabel(this);
     m_hintLabel->setWordWrap(true);
     mainLayout->addWidget(m_hintLabel);
+
+    setupIngestUi(mainLayout);
 
     auto *buttonLayout = new QHBoxLayout();
     buttonLayout->setContentsMargins(0, 0, 0, 0);
@@ -79,6 +111,176 @@ void LiteraturePopup::setupUi()
             this, &LiteraturePopup::onCancelClicked);
 
     updateSelectionState();
+    updateUploadState();
+}
+
+void LiteraturePopup::setupIngestUi(QVBoxLayout *mainLayout)
+{
+    // Hidden until the first upload, so the dialog stays compact for the
+    // common case of just picking a paper.
+    m_ingestLabel = new QLabel(i18n("Importing papers"), this);
+    m_ingestLabel->setVisible(false);
+    mainLayout->addWidget(m_ingestLabel);
+
+    m_ingestList = new QListWidget(this);
+    m_ingestList->setUniformItemSizes(true);
+    m_ingestList->setAlternatingRowColors(true);
+    m_ingestList->setMaximumHeight(120);
+    // Progress rows are read-only; keep the list from taking focus.
+    m_ingestList->setFocusPolicy(Qt::NoFocus);
+    m_ingestList->setSelectionMode(QAbstractItemView::NoSelection);
+    m_ingestList->setVisible(false);
+    mainLayout->addWidget(m_ingestList);
+
+    auto *progressLayout = new QHBoxLayout();
+    progressLayout->setContentsMargins(0, 0, 0, 0);
+    progressLayout->setSpacing(8);
+
+    m_progressBar = new QProgressBar(this);
+    m_progressBar->setRange(0, 100);
+    m_progressBar->setValue(0);
+    m_progressBar->setTextVisible(true);
+    m_progressBar->setVisible(false);
+    progressLayout->addWidget(m_progressBar, 1);
+
+    m_cancelIngestButton = new QPushButton(i18n("Stop"), this);
+    m_cancelIngestButton->setVisible(false);
+    progressLayout->addWidget(m_cancelIngestButton);
+
+    mainLayout->addLayout(progressLayout);
+
+    connect(m_cancelIngestButton, &QPushButton::clicked, this, [this]() {
+        if (m_ingester) {
+            m_ingester->cancel();
+        }
+    });
+}
+
+void LiteraturePopup::setStore(LiteratureStore *store)
+{
+    m_store = store;
+    if (m_ingester) {
+        m_ingester->setStore(m_store);
+    }
+    updateUploadState();
+    if (storeAvailable()) {
+        reloadFromStore();
+    } else {
+        showEmptyPlaceholder();
+    }
+}
+
+void LiteraturePopup::setDoclingUrl(const QString &url)
+{
+    const QString trimmed = url.trimmed();
+    if (m_doclingUrl == trimmed) {
+        return;
+    }
+    m_doclingUrl = trimmed;
+
+    // An already-created ingester keeps its client, so the endpoint has to be
+    // pushed again: the user may well fix the URL while the popup is open.
+    if (m_ingester) {
+        m_ingester->configure(m_doclingUrl, /*formulaEnrichment=*/true);
+    }
+    updateUploadState();
+}
+
+void LiteraturePopup::setIngester(LiteratureIngester *ingester)
+{
+    if (m_ownsIngester) {
+        delete m_ingester;
+        m_ownsIngester = false;
+    }
+    m_ingester = ingester;
+    // An injected ingester is configured the same way as our own, so callers do
+    // not have to know about the two-step (store + endpoint) setup.
+    if (m_ingester) {
+        if (m_store) {
+            m_ingester->setStore(m_store);
+        }
+        m_ingester->configure(m_doclingUrl, /*formulaEnrichment=*/true);
+    }
+    updateUploadState();
+}
+
+LiteratureIngester *LiteraturePopup::ensureIngester()
+{
+    if (m_ingester) {
+        return m_ingester;
+    }
+
+    // Lazily created so a popup used only for picking papers never starts a
+    // network manager.
+    m_ingester = new LiteratureIngester(this);
+    m_ownsIngester = true;
+
+    if (m_store) {
+        m_ingester->setStore(m_store);
+    }
+    // Without this the client's base URL stays empty and every file fails with
+    // "no server URL configured", even though one is set in the settings.
+    m_ingester->configure(m_doclingUrl, /*formulaEnrichment=*/true);
+
+    connect(m_ingester, &LiteratureIngester::fileStarted,
+            this, &LiteraturePopup::onIngestStarted);
+    connect(m_ingester, &LiteratureIngester::progressChanged,
+            this, &LiteraturePopup::onIngestProgress);
+    connect(m_ingester, &LiteratureIngester::batchFinished,
+            this, &LiteraturePopup::onIngestBatchFinished);
+    connect(m_ingester, &LiteratureIngester::fileStatusChanged, this,
+            [this](int index, const LiteratureIngester::FileStatus &status) {
+                if (index < 0 || index >= m_ingestList->count()) {
+                    return;
+                }
+                QListWidgetItem *item = m_ingestList->item(index);
+                if (!item) {
+                    return;
+                }
+                item->setText(QStringLiteral("%1 — %2").arg(status.fileName, status.message));
+                item->setToolTip(status.filePath);
+            });
+    connect(m_ingester, &LiteratureIngester::documentStored, this,
+            [this](qint64, const QString &) { reloadFromStore(); });
+
+    return m_ingester;
+}
+
+bool LiteraturePopup::storeAvailable() const
+{
+    return m_store && m_store->isOpen();
+}
+
+bool LiteraturePopup::ingestAvailable() const
+{
+    // A missing Docling URL disables uploading rather than letting the user
+    // pick PDFs that cannot be converted.
+    return storeAvailable() && !m_doclingUrl.isEmpty();
+}
+
+void LiteraturePopup::updateUploadState()
+{
+    if (!m_uploadButton) {
+        return;
+    }
+    const bool running = m_ingester && m_ingester->isRunning();
+    // Uploading needs an open store and a Docling endpoint; picking from the
+    // list needs neither.
+    m_uploadButton->setEnabled(ingestAvailable() && !running);
+
+    QString tooltip;
+    if (!storeAvailable()) {
+        tooltip = i18n("The literature database is not available");
+    } else if (m_doclingUrl.isEmpty()) {
+        tooltip = i18n("No Docling server URL is configured. Set it in the Kate Agent settings.");
+    } else {
+        tooltip = i18n("Convert PDFs with Docling and add them to the library");
+    }
+    m_uploadButton->setToolTip(tooltip);
+
+    if (m_cancelIngestButton) {
+        m_cancelIngestButton->setVisible(running);
+    }
 }
 
 void LiteraturePopup::setEntries(const QStringList &entries)
@@ -94,6 +296,73 @@ void LiteraturePopup::setEntries(const QStringList &entries)
     updateSelectionState();
 }
 
+void LiteraturePopup::reloadFromStore()
+{
+    if (!storeAvailable()) {
+        showEmptyPlaceholder();
+        return;
+    }
+
+    // Preserve the current selection across reloads (an import triggers one).
+    const QList<qint64> previousIds = selectedDocumentIds();
+
+    const QVector<LiteratureDocument> documents = m_store->documents(0, true);
+    if (documents.isEmpty()) {
+        // An empty library is a normal state, not a failure: it is what a first
+        // run looks like. Point at the way out instead of leaving the list blank.
+        showEmptyPlaceholder();
+        return;
+    }
+
+    m_listWidget->clear();
+    m_selectionOrder.clear();
+
+    {
+        const QSignalBlocker blocker(m_listWidget);
+        int reloaded = 0;
+        for (const LiteratureDocument &doc : documents) {
+            auto *item = new QListWidgetItem(displayTextForDocument(doc), m_listWidget);
+            item->setData(DocumentIdRole, doc.id);
+
+            QString tooltip = doc.title;
+            if (!doc.authors.isEmpty()) {
+                tooltip += QLatin1Char('\n') + doc.authors;
+            }
+            if (doc.year > 0) {
+                tooltip += QStringLiteral("\n%1").arg(doc.year);
+            }
+            if (doc.itemCount > 0) {
+                tooltip += i18n("\n%1 items", doc.itemCount);
+            }
+            item->setToolTip(tooltip);
+
+            // Restore a selection that survived the reload, up to the limit.
+            if (previousIds.contains(doc.id) && reloaded < MaxSelection) {
+                item->setSelected(true);
+                m_selectionOrder.append(item);
+                ++reloaded;
+            }
+        }
+    }
+
+    updateSelectionState();
+}
+
+void LiteraturePopup::showEmptyPlaceholder()
+{
+    m_listWidget->clear();
+    m_selectionOrder.clear();
+
+    auto *item = new QListWidgetItem(i18n("Add Literature via \"Upload Files\""),
+                                     m_listWidget);
+    // Not selectable: it is an instruction, not a paper. Without this the user
+    // could "select" the hint and hand it to the agent as a citation.
+    item->setFlags(item->flags() & ~(Qt::ItemIsSelectable | Qt::ItemIsEnabled));
+    item->setToolTip(i18n("The literature database is empty."));
+
+    updateSelectionState();
+}
+
 QStringList LiteraturePopup::selectedEntries() const
 {
     QStringList entries;
@@ -104,6 +373,21 @@ QStringList LiteraturePopup::selectedEntries() const
         }
     }
     return entries;
+}
+
+QList<qint64> LiteraturePopup::selectedDocumentIds() const
+{
+    QList<qint64> ids;
+    for (const QListWidgetItem *item : m_selectionOrder) {
+        if (!item) {
+            continue;
+        }
+        const QVariant data = item->data(DocumentIdRole);
+        if (data.isValid() && data.toLongLong() > 0) {
+            ids.append(data.toLongLong());
+        }
+    }
+    return ids;
 }
 
 void LiteraturePopup::onSelectionChanged()
@@ -166,7 +450,92 @@ void LiteraturePopup::updateSelectionState()
 
 void LiteraturePopup::onUploadFilesClicked()
 {
-    // Not implemented yet - intentionally does nothing.
+    if (!ingestAvailable()) {
+        return;
+    }
+
+    const QString startDir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    const QStringList files = QFileDialog::getOpenFileNames(
+        this,
+        i18n("Select PDF files"),
+        startDir,
+        i18n("PDF documents (*.pdf)"));
+
+    if (files.isEmpty()) {
+        // User cancelled the dialog: nothing to do.
+        return;
+    }
+
+    LiteratureIngester *ingester = ensureIngester();
+    ingester->setStore(m_store);
+    // Re-apply the endpoint on every batch: the settings may have changed since
+    // the previous upload.
+    ingester->configure(m_doclingUrl, /*formulaEnrichment=*/true);
+
+    // Keep the progress list in step with the ingester's statuses, which are
+    // created synchronously by ingestFiles().
+    m_ingestList->clear();
+    m_ingestLabel->setVisible(true);
+    m_ingestList->setVisible(true);
+    m_progressBar->setVisible(true);
+    m_progressBar->setValue(0);
+
+    ingester->ingestFiles(files);
+
+    for (const LiteratureIngester::FileStatus &status : ingester->statuses()) {
+        auto *item = new QListWidgetItem(
+            QStringLiteral("%1 — %2").arg(status.fileName, status.message), m_ingestList);
+        item->setToolTip(status.filePath);
+    }
+
+    updateUploadState();
+}
+
+void LiteraturePopup::onIngestStarted(int index)
+{
+    if (!m_ingestList || index < 0 || index >= m_ingestList->count()) {
+        return;
+    }
+    m_ingestList->setCurrentRow(index);
+    if (m_progressBar) {
+        // One step per file; the per-file stage is shown in the row text.
+        const int total = m_ingestList->count();
+        m_progressBar->setValue(total > 0 ? (index * 100) / total : 0);
+    }
+    updateUploadState();
+}
+
+void LiteraturePopup::onIngestProgress(int index, const QString &stage, int percent)
+{
+    Q_UNUSED(index)
+    if (!m_progressBar) {
+        return;
+    }
+    if (percent >= 0) {
+        m_progressBar->setRange(0, 100);
+        m_progressBar->setValue(percent);
+    } else {
+        // Unknown duration: show a busy indicator rather than a stuck 0 %.
+        m_progressBar->setRange(0, 0);
+    }
+    m_progressBar->setFormat(stage);
+}
+
+void LiteraturePopup::onIngestBatchFinished(int succeeded, int failed, int skipped)
+{
+    if (m_progressBar) {
+        m_progressBar->setRange(0, 100);
+        m_progressBar->setValue(100);
+        m_progressBar->setFormat(
+            i18n("%1 imported, %2 failed, %3 already present", succeeded, failed, skipped));
+    }
+    if (m_ingestLabel) {
+        m_ingestLabel->setText(
+            i18n("Import finished: %1 imported, %2 failed, %3 already present",
+                 succeeded, failed, skipped));
+    }
+    updateUploadState();
+    reloadFromStore();
 }
 
 void LiteraturePopup::onAcceptClicked()

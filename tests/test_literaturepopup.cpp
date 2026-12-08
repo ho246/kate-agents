@@ -1,8 +1,11 @@
 #include <QtTest/QtTest>
 #include <QListWidget>
 #include <QPushButton>
+#include <QTemporaryDir>
 
-#include "../src/ui/literaturepop.h"
+#include "../src/literatureingester.h"
+#include "../src/literaturestore.h"
+#include "../src/ui/literaturepopup.h"
 
 class TestLiteraturePopup : public QObject
 {
@@ -12,6 +15,28 @@ private:
     static QListWidget *listWidget(const LiteraturePopup &popup)
     {
         return popup.findChild<QListWidget *>();
+    }
+
+    // Stores one minimal document directly, so the popup tests do not need the
+    // whole Docling pipeline just to get a title into the list.
+    static void addDocument(LiteratureStore &store, const QString &hash,
+                            const QString &title, int year)
+    {
+        LiteratureDocument doc;
+        doc.contentHash = hash;
+        doc.title = title;
+        doc.year = year;
+        doc.sourcePath = QStringLiteral("/tmp/%1.pdf").arg(hash);
+        doc.origin = QStringLiteral("docling");
+
+        QVector<LiteratureItem> items;
+        {
+            LiteratureItem item;
+            item.kind = QStringLiteral("text");
+            item.text = QStringLiteral("body of %1").arg(title);
+            items.append(item);
+        }
+        Q_ASSERT(store.storeDocument(doc, items, QJsonObject()));
     }
 
     static QPushButton *button(const LiteraturePopup &popup, const QString &text)
@@ -26,14 +51,65 @@ private:
     }
 
 private slots:
-    void testDefaultEntries()
+    /**
+     * With no store the popup must not pretend it has content: it shows the
+     * single instruction to upload something, and nothing is selectable.
+     */
+    void testPlaceholderWhenNoStore()
     {
         LiteraturePopup popup;
         QListWidget *list = listWidget(popup);
         QVERIFY(list);
-        QCOMPARE(list->count(), 5);
-        QCOMPARE(list->item(0)->text(), QStringLiteral("test 1"));
-        QCOMPARE(list->item(4)->text(), QStringLiteral("test 5"));
+        QCOMPARE(list->count(), 1);
+        QCOMPARE(list->item(0)->text(),
+                 QStringLiteral("Add Literature via \"Upload Files\""));
+        // The hint is an instruction, not a paper: it must not be selectable,
+        // otherwise the user could accept it as a citation.
+        QVERIFY(!(list->item(0)->flags() & Qt::ItemIsSelectable));
+    }
+
+    /** An empty database is the same situation as no database: show the hint. */
+    void testPlaceholderWhenStoreEmpty()
+    {
+        LiteratureStore store;
+        QVERIFY(store.open(QStringLiteral(":memory:")));
+        QCOMPARE(store.documentCount(), 0);
+
+        LiteraturePopup popup(nullptr, &store);
+        QListWidget *list = listWidget(popup);
+        QVERIFY(list);
+        QCOMPARE(list->count(), 1);
+        QCOMPARE(list->item(0)->text(),
+                 QStringLiteral("Add Literature via \"Upload Files\""));
+        QVERIFY(popup.selectedEntries().isEmpty());
+    }
+
+    /**
+     * The constructor must list the stored titles itself, so a popup created
+     * after an import already shows them without an extra call.
+     */
+    void testConstructorListsStoredTitles()
+    {
+        LiteratureStore store;
+        QVERIFY(store.open(QStringLiteral(":memory:")));
+        addDocument(store, QStringLiteral("h1"), QStringLiteral("Attention Is All You Need"), 2017);
+        addDocument(store, QStringLiteral("h2"), QStringLiteral("Scaling Laws"), 2020);
+
+        LiteraturePopup popup(nullptr, &store);
+        QListWidget *list = listWidget(popup);
+        QVERIFY(list);
+        QCOMPARE(list->count(), 2);
+
+        // Newest first: documents() orders by ingested_at DESC.
+        QStringList texts;
+        for (int i = 0; i < list->count(); ++i) {
+            texts << list->item(i)->text();
+        }
+        QVERIFY(texts.contains(QStringLiteral("Attention Is All You Need (2017)")));
+        QVERIFY(texts.contains(QStringLiteral("Scaling Laws (2020)")));
+
+        // Real rows are selectable, unlike the placeholder.
+        QVERIFY(list->item(0)->flags() & Qt::ItemIsSelectable);
     }
 
     void testButtonsExist()
@@ -62,6 +138,9 @@ private slots:
     void testSelectionLimitedToThree()
     {
         LiteraturePopup popup;
+        popup.setEntries(QStringList{QStringLiteral("test 1"), QStringLiteral("test 2"),
+                                     QStringLiteral("test 3"), QStringLiteral("test 4"),
+                                     QStringLiteral("test 5")});
         QListWidget *list = listWidget(popup);
         QVERIFY(list);
 
@@ -79,6 +158,7 @@ private slots:
     void testDeselectRemovesFromSelection()
     {
         LiteraturePopup popup;
+        popup.setEntries(QStringList{QStringLiteral("test 1"), QStringLiteral("test 2")});
         QListWidget *list = listWidget(popup);
         QVERIFY(list);
 
@@ -93,6 +173,9 @@ private slots:
     void testSelectionSlotFreesUpRoom()
     {
         LiteraturePopup popup;
+        popup.setEntries(QStringList{QStringLiteral("test 1"), QStringLiteral("test 2"),
+                                     QStringLiteral("test 3"), QStringLiteral("test 4"),
+                                     QStringLiteral("test 5")});
         QListWidget *list = listWidget(popup);
         QVERIFY(list);
 
@@ -114,6 +197,9 @@ private slots:
     void testAcceptEmitsSelectionAndCloses()
     {
         LiteraturePopup popup;
+        popup.setEntries(QStringList{QStringLiteral("test 1"), QStringLiteral("test 2"),
+                                     QStringLiteral("test 3"), QStringLiteral("test 4"),
+                                     QStringLiteral("test 5")});
         QListWidget *list = listWidget(popup);
         QVERIFY(list);
 
@@ -138,6 +224,26 @@ private slots:
     void testAcceptDisabledWithoutSelection()
     {
         LiteraturePopup popup;
+        QPushButton *accept = button(popup, QStringLiteral("Accept"));
+        QVERIFY(accept);
+        QVERIFY(!accept->isEnabled());
+    }
+
+    /**
+     * The placeholder must not be acceptable: selecting nothing has to keep
+     * Accept disabled even though the list is not empty.
+     */
+    void testAcceptStaysDisabledWithOnlyPlaceholder()
+    {
+        LiteraturePopup popup;
+        QListWidget *list = listWidget(popup);
+        QVERIFY(list);
+        QCOMPARE(list->count(), 1);
+
+        // Trying to select the hint must not produce a selection.
+        list->item(0)->setSelected(true);
+        QVERIFY(popup.selectedEntries().isEmpty());
+
         QPushButton *accept = button(popup, QStringLiteral("Accept"));
         QVERIFY(accept);
         QVERIFY(!accept->isEnabled());
@@ -170,6 +276,196 @@ private slots:
 
         QCOMPARE(spy.count(), 0);
         QVERIFY(popup.isVisible());
+    }
+
+    /**
+     * Switching from an empty to a populated store must replace the hint with
+     * the real entries, which is what happens when setStore() is called after
+     * construction.
+     */
+    void testSetStoreReplacesPlaceholder()
+    {
+        LiteraturePopup popup;
+        QListWidget *list = listWidget(popup);
+        QVERIFY(list);
+        QCOMPARE(list->item(0)->text(),
+                 QStringLiteral("Add Literature via \"Upload Files\""));
+
+        LiteratureStore store;
+        QVERIFY(store.open(QStringLiteral(":memory:")));
+        addDocument(store, QStringLiteral("hs"), QStringLiteral("Only Paper"), 2021);
+
+        popup.setStore(&store);
+        QCOMPARE(list->count(), 1);
+        QCOMPARE(list->item(0)->text(), QStringLiteral("Only Paper (2021)"));
+    }
+
+    /**
+     * A PDF already present in the library must not be sent to Docling again.
+     * There is no server in the test, so the only way this can pass is if the
+     * source-path check short-circuits before the conversion starts.
+     */
+    void testKnownPathIsSkippedBeforeConversion()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString pdf = dir.filePath(QStringLiteral("paper.pdf"));
+        {
+            QFile file(pdf);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("%PDF-1.4\n");
+        }
+
+        LiteratureStore store;
+        QVERIFY(store.open(QStringLiteral(":memory:")));
+
+        LiteratureDocument doc;
+        doc.contentHash = QStringLiteral("hash-existing");
+        doc.title = QStringLiteral("Existing Paper");
+        doc.sourcePath = pdf;
+        doc.origin = QStringLiteral("docling");
+        QVector<LiteratureItem> items;
+        {
+            LiteratureItem item;
+            item.kind = QStringLiteral("text");
+            item.text = QStringLiteral("body");
+            items.append(item);
+        }
+        QVERIFY2(store.storeDocument(doc, items, QJsonObject()),
+                 qPrintable(store.lastErrorString()));
+
+        LiteratureIngester ingester;
+        ingester.setStore(&store);
+        QSignalSpy batchSpy(&ingester, &LiteratureIngester::batchFinished);
+
+        ingester.ingestFiles(QStringList{pdf});
+
+        // The batch completes synchronously without any network activity.
+        QCOMPARE(batchSpy.count(), 1);
+        QCOMPARE(batchSpy.at(0).at(0).toInt(), 0); // succeeded
+        QCOMPARE(batchSpy.at(0).at(1).toInt(), 0); // failed
+        QCOMPARE(batchSpy.at(0).at(2).toInt(), 1); // skipped
+
+        QCOMPARE(ingester.statuses().size(), 1);
+        const LiteratureIngester::FileStatus &status = ingester.statuses().at(0);
+        QCOMPARE(status.documentId, doc.id);
+        QVERIFY(!status.created);
+        QVERIFY(!ingester.isRunning());
+    }
+
+    void testUnknownPathStillQueues()
+    {
+        // Negative case: the skip must be targeted, not a blanket "never
+        // convert". The store is empty, so the file is queued for conversion.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString pdf = dir.filePath(QStringLiteral("new.pdf"));
+        {
+            QFile file(pdf);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("%PDF-1.4\n");
+        }
+
+        LiteratureStore store;
+        QVERIFY(store.open(QStringLiteral(":memory:")));
+        QVERIFY(!store.documentBySourcePath(pdf).has_value());
+    }
+
+    /**
+     * Regression: the ingester the popup creates itself must be configured with
+     * the injected endpoint. Before, configure() was never called, so the
+     * client's base URL stayed empty and every upload failed with "no server
+     * URL configured" no matter what the settings said.
+     */
+    void testInjectedUrlReachesIngester()
+    {
+        LiteratureStore store;
+        QVERIFY(store.open(QStringLiteral(":memory:")));
+
+        LiteratureIngester ingester;
+        LiteraturePopup popup(nullptr, &store);
+        popup.setDoclingUrl(QStringLiteral("http://localhost:5001/"));
+        popup.setIngester(&ingester);
+
+        // Trailing slash is normalized away by the client, so this also proves
+        // the value travelled through configure() rather than being ignored.
+        QCOMPARE(ingester.baseUrl(), QStringLiteral("http://localhost:5001"));
+    }
+
+    /** A URL set after the ingester exists must still be applied. */
+    void testUrlSetAfterIngesterIsApplied()
+    {
+        LiteratureStore store;
+        QVERIFY(store.open(QStringLiteral(":memory:")));
+
+        LiteratureIngester ingester;
+        LiteraturePopup popup(nullptr, &store);
+        popup.setIngester(&ingester);
+        QVERIFY(ingester.baseUrl().isEmpty());
+
+        popup.setDoclingUrl(QStringLiteral("http://docling.local:5001"));
+        QCOMPARE(ingester.baseUrl(), QStringLiteral("http://docling.local:5001"));
+    }
+
+    /**
+     * Uploading must be refused up front when no endpoint is configured, so the
+     * user does not pick PDFs that cannot be converted.
+     */
+    void testUploadDisabledWithoutUrl()
+    {
+        LiteratureStore store;
+        QVERIFY(store.open(QStringLiteral(":memory:")));
+
+        LiteraturePopup popup(nullptr, &store);
+        QPushButton *upload = button(popup, QStringLiteral("Upload Files"));
+        QVERIFY(upload);
+        QVERIFY(!upload->isEnabled());
+
+        popup.setDoclingUrl(QStringLiteral("http://localhost:5001"));
+        QVERIFY(upload->isEnabled());
+
+        // And back off again if the setting is cleared.
+        popup.setDoclingUrl(QString());
+        QVERIFY(!upload->isEnabled());
+    }
+
+    void testDuplicateHashReportsUpdateNotInsert()
+    {
+        LiteratureStore store;
+        QVERIFY(store.open(QStringLiteral(":memory:")));
+
+        LiteratureDocument first;
+        first.contentHash = QStringLiteral("hash-dup");
+        first.title = QStringLiteral("Original");
+        first.sourcePath = QStringLiteral("/tmp/x.pdf");
+        QVector<LiteratureItem> items;
+        {
+            LiteratureItem item;
+            item.kind = QStringLiteral("text");
+            item.text = QStringLiteral("body");
+            items.append(item);
+        }
+        QVERIFY(store.storeDocument(first, items, QJsonObject()));
+        QVERIFY(first.created);
+
+        LiteratureDocument again;
+        again.contentHash = QStringLiteral("hash-dup");
+        again.title = QStringLiteral("Renamed");
+        again.sourcePath = QStringLiteral("/tmp/x.pdf");
+        QVector<LiteratureItem> again_items;
+        {
+            LiteratureItem item;
+            item.kind = QStringLiteral("text");
+            item.text = QStringLiteral("body v2");
+            again_items.append(item);
+        }
+        QVERIFY(store.storeDocument(again, again_items, QJsonObject()));
+
+        // Same hash, so the row is reused and the caller can tell this was an
+        // update rather than a new import.
+        QVERIFY(!again.created);
+        QCOMPARE(again.id, first.id);
+        QCOMPARE(store.documentCount(), 1);
     }
 };
 

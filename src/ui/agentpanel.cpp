@@ -1,5 +1,6 @@
 #include "agentpanel.h"
-#include "literaturepop.h"
+#include "literaturepopup.h"
+#include "../literaturestore.h"
 #include "../agentloop.h"
 #include "../toolregistry.h"
 #include "../llmprovider.h"
@@ -473,6 +474,11 @@ void AgentPanel::reloadDoclingState()
     if (m_inputBar && m_config) {
         m_inputBar->setDoclingEnabled(m_config->useDocling());
     }
+    // A popup left open across a settings change must pick up a corrected
+    // endpoint, otherwise it keeps failing with the stale (or empty) URL.
+    if (m_literaturePopup && m_config) {
+        m_literaturePopup->setDoclingUrl(m_config->doclingUrl());
+    }
 }
 
 void AgentPanel::onRetryRequested()
@@ -491,7 +497,26 @@ void AgentPanel::onLiteratureRequested()
         return;
     }
 
-    auto *popup = new LiteraturePopup(this);
+    // Open the library lazily: the plugin should not touch the user's database
+    // until literature is actually used. Moved out of a local unique_ptr because
+    // unique_ptr is not copyable, and reset() when opening fails so the reason
+    // is logged once instead of on every click.
+    if (!m_literatureStore) {
+        auto store = std::make_unique<LiteratureStore>();
+        if (store->open()) {
+            m_literatureStore = std::move(store);
+        } else {
+            qWarning() << "Literature: cannot open database at"
+                       << LiteratureStore::defaultDatabasePath() << ":"
+                       << store->lastErrorString();
+        }
+    }
+
+    auto *popup = new LiteraturePopup(this, m_literatureStore.get());
+    // The popup cannot read the settings itself, so hand it the Docling
+    // endpoint. Without this the client's base URL stays empty and every
+    // upload fails with "no server URL configured".
+    popup->setDoclingUrl(m_config ? m_config->doclingUrl() : QString());
     popup->setAttribute(Qt::WA_DeleteOnClose);
     m_literaturePopup = popup;
 

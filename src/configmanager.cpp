@@ -24,7 +24,7 @@ IMPORTANT RULES:
 3. After making changes, run diagnostics to verify no errors were introduced.
 4. For multi-file changes, read all affected files first, then edit them one by one.
 5. When running terminal commands, prefer short commands with clear output.
-6. Use the terminal tool sparingly because each use requres user interaction.
+6. Use the terminal tool sparingly because each use requires user interaction.
 7. If a tool call fails, analyze the error and try a different approach.
 8. Be concise in your responses. Focus on the actual changes needed.
 9. Always explain what you're about to do before doing it.

@@ -13,6 +13,8 @@
 #include <QMouseEvent>
 #include <QPointer>
 
+#include <memory>
+
 #include "thinkingpopup.h"
 #include "threadview.h"
 #include "inputbar.h"
@@ -25,6 +27,7 @@ class PermissionManager;
 class InputBar;
 class ThreadView;
 class LiteraturePopup;
+class LiteratureStore;
 class ConversationThread;
 
 // Custom TabBar to handle middle-click (wheel click) to close tabs
@@ -152,6 +155,10 @@ private:
     QPointer<ThinkingPopup> m_thinkingPopup;
     bool m_thinkingPopupShownForTurn = false;
     QPointer<LiteraturePopup> m_literaturePopup;
+    // Library the literature popup lists and ingests into. Owned here because
+    // the popup only borrows it, and shared by every popup opened from this
+    // panel so an import in one is visible in the next.
+    std::unique_ptr<LiteratureStore> m_literatureStore;
     // Re-entrancy / coalescing guards for the expensive full re-render path.
     bool m_rendering = false;
     bool m_renderPending = false;

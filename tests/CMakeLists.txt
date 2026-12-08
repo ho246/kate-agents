@@ -396,7 +396,21 @@ target_link_libraries(test_diffpreviewdialog
 add_test(NAME test_diffpreviewdialog COMMAND test_diffpreviewdialog)
 
 # LiteraturePopup test
-add_executable(test_literaturepopup test_literaturepopup.cpp ../src/ui/literaturepop.h ../src/ui/literaturepopup.cpp)
+# The popup instantiates LiteratureIngester and queries LiteratureStore, so both
+# implementations (and the Docling client the ingester owns) must be compiled
+# into the test binary - otherwise the linker cannot resolve the symbols.
+add_executable(test_literaturepopup test_literaturepopup.cpp
+    ../src/ui/literaturepopup.h
+    ../src/ui/literaturepopup.cpp
+    ../src/literatureingester.h
+    ../src/literatureingester.cpp
+    ../src/literaturestore.h
+    ../src/literaturestore.cpp
+    ../src/doclingdocument.h
+    ../src/doclingdocument.cpp
+    ../src/doclingserveclient.h
+    ../src/doclingserveclient.cpp
+)
 set_target_properties(test_literaturepopup PROPERTIES AUTOMOC ON)
 target_include_directories(test_literaturepopup PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_literaturepopup
@@ -405,10 +419,41 @@ target_link_libraries(test_literaturepopup
     Qt6::Widgets
     Qt6::Concurrent
     Qt6::Network
+    Qt6::Sql
     KF6::I18n
     KF6::ConfigCore
 )
 add_test(NAME test_literaturepopup COMMAND test_literaturepopup)
+
+# LiteratureStore test
+add_executable(test_literaturestore test_literaturestore.cpp
+    ../src/literaturestore.h
+    ../src/literaturestore.cpp
+)
+set_target_properties(test_literaturestore PROPERTIES AUTOMOC ON)
+target_include_directories(test_literaturestore PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_literaturestore
+    Qt6::Test
+    Qt6::Core
+    Qt6::Sql
+)
+add_test(NAME test_literaturestore COMMAND test_literaturestore)
+
+# Docling JSON mapping test
+add_executable(test_doclingdocument test_doclingdocument.cpp
+    ../src/doclingdocument.h
+    ../src/doclingdocument.cpp
+    ../src/literaturestore.h
+    ../src/literaturestore.cpp
+)
+set_target_properties(test_doclingdocument PROPERTIES AUTOMOC ON)
+target_include_directories(test_doclingdocument PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_doclingdocument
+    Qt6::Test
+    Qt6::Core
+    Qt6::Sql
+)
+add_test(NAME test_doclingdocument COMMAND test_doclingdocument)
 
 # GrepTool test
 add_executable(test_grep_tool test_grep_tool.cpp

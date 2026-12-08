@@ -66,6 +66,14 @@ set(PROJECT_SOURCES
     src/ithreadstorage.h
     src/threadjson.h
     src/threadjson.cpp
+    src/literaturestore.h
+    src/literaturestore.cpp
+    src/doclingdocument.h
+    src/doclingdocument.cpp
+    src/doclingserveclient.h
+    src/doclingserveclient.cpp
+    src/literatureingester.h
+    src/literatureingester.cpp
     src/projectsandbox.h
     src/projectsandbox.cpp
     src/tools/readfiletool.h
@@ -106,7 +114,7 @@ set(PROJECT_SOURCES
     src/ui/diffpreviewdialog.cpp
     src/ui/thinkingpopup.h
     src/ui/thinkingpopup.cpp
-    src/ui/literaturepop.h
+    src/ui/literaturepopup.h
     src/ui/literaturepopup.cpp
 )
 
