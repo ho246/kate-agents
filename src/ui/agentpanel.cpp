@@ -131,6 +131,8 @@ void AgentPanel::connectSignals()
     connect(m_inputBar, &InputBar::systemPromptChanged, this, &AgentPanel::onSystemPromptChanged);
     connect(m_inputBar, &InputBar::retryRequested, this, &AgentPanel::onRetryRequested);
     connect(m_inputBar, &InputBar::literatureRequested, this, &AgentPanel::onLiteratureRequested);
+    connect(m_inputBar, &InputBar::literatureRemoveRequested,
+            this, &AgentPanel::onLiteratureRemoveRequested);
     connect(m_tabs, &QTabWidget::tabCloseRequested, this, &AgentPanel::onTabCloseRequested);
     connect(m_tabs, &QTabWidget::currentChanged, this, &AgentPanel::onCurrentTabChanged);
     connect(m_agent, &AgentLoop::thinkingChunk, this, &AgentPanel::onThinkingChunk);
@@ -192,6 +194,9 @@ void AgentPanel::createNewChatTab()
     
     m_tabs->setCurrentIndex(index);
     m_currentThreadId = threadId;
+    // A new chat starts with an empty scope. Routed through the helper because
+    // this also runs from setupUi(), where m_inputBar does not exist yet.
+    applyLiteratureSelection(threadId);
     
 }
 
@@ -218,6 +223,7 @@ void AgentPanel::closeChatTab(int index)
         int newIndex = qMax(0, index - 1);
         m_tabs->setCurrentIndex(newIndex);
         m_currentThreadId = m_tabs->tabToolTip(newIndex);
+        applyLiteratureSelection(m_currentThreadId);
     } else {
         createNewChatTab();
     }
@@ -335,6 +341,7 @@ void AgentPanel::loadExistingThreads()
     if (m_tabs->count() > 0) {
         m_tabs->setCurrentIndex(0);
         m_currentThreadId = m_tabs->tabToolTip(0);
+        applyLiteratureSelection(m_currentThreadId);
     }
     cacheTabs();
 }
@@ -401,6 +408,9 @@ void AgentPanel::onCurrentTabChanged(int index)
         }
         
         m_currentThreadId = m_tabs->tabToolTip(index);
+        // Tab switched: the chips and the agent's scope must follow the
+        // conversation that is now on screen.
+        applyLiteratureSelection(m_currentThreadId);
     }
 }
 
@@ -520,17 +530,73 @@ void AgentPanel::onLiteratureRequested()
     popup->setAttribute(Qt::WA_DeleteOnClose);
     m_literaturePopup = popup;
 
-    connect(popup, &LiteraturePopup::entriesAccepted,
+    // Reopening the popup must show what is already in scope for this chat,
+    // otherwise confirming again would silently replace the selection with
+    // whatever happens to be ticked this time.
+    if (m_agent && !m_currentThreadId.isEmpty()) {
+        const auto threads = m_agent->getThreads();
+        if (threads.contains(m_currentThreadId)) {
+            popup->setSelectedDocumentIds(threads.value(m_currentThreadId).literature.documentIds());
+        }
+    }
+
+    connect(popup, &LiteraturePopup::literatureAccepted,
             this, &AgentPanel::onLiteratureAccepted);
 
     popup->open();
 }
 
-void AgentPanel::onLiteratureAccepted(const QStringList &entries)
+void AgentPanel::onLiteratureAccepted(const QList<LiteratureSelectionEntry> &entries)
 {
-    // The selected literature entries are not consumed yet - this is where a
-    // later development stage will hand them to the agent / Docling backend.
-    Q_UNUSED(entries)
+    if (m_currentThreadId.isEmpty() || !m_agent) {
+        return;
+    }
+
+    // The popup reports the full replacement selection, not a delta, because the
+    // user may have deselected papers that were previously in scope. Keeping the
+    // old ones would grow the scope on every Accept.
+    LiteratureSelection selection;
+    selection.setEntries(entries);
+
+    m_hasUnsavedChanges = true;
+    m_agent->setLiteratureSelection(m_currentThreadId, selection);
+    applyLiteratureSelection(m_currentThreadId);
+}
+
+void AgentPanel::onLiteratureRemoveRequested(qint64 documentId)
+{
+    if (m_currentThreadId.isEmpty() || !m_agent) {
+        return;
+    }
+
+    const auto threads = m_agent->getThreads();
+    if (!threads.contains(m_currentThreadId)) {
+        return;
+    }
+
+    LiteratureSelection selection = threads.value(m_currentThreadId).literature;
+    if (!selection.removeDocument(documentId)) {
+        return;
+    }
+
+    m_hasUnsavedChanges = true;
+    m_agent->setLiteratureSelection(m_currentThreadId, selection);
+    applyLiteratureSelection(m_currentThreadId);
+}
+
+void AgentPanel::applyLiteratureSelection(const QString &threadId)
+{
+    LiteratureSelection selection;
+    if (m_agent && !threadId.isEmpty()) {
+        const auto threads = m_agent->getThreads();
+        if (threads.contains(threadId)) {
+            selection = threads.value(threadId).literature;
+        }
+    }
+
+    if (m_inputBar) {
+        m_inputBar->setLiteratureSelection(selection);
+    }
 }
 
 void AgentPanel::onModelChanged(const QString &model)

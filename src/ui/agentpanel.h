@@ -18,6 +18,7 @@
 #include "thinkingpopup.h"
 #include "threadview.h"
 #include "inputbar.h"
+#include "literatureselection.h"
 
 class AgentLoop;
 class ToolRegistry;
@@ -123,7 +124,8 @@ private slots:
     void onTitleGenerated(const QString &threadId, const QString &title);
     void onThinkingChunk(const QString &chunk);
     void onLiteratureRequested();
-    void onLiteratureAccepted(const QStringList &entries);
+    void onLiteratureAccepted(const QList<LiteratureSelectionEntry> &entries);
+    void onLiteratureRemoveRequested(qint64 documentId);
     void onRetryRequested();
 
 private:
@@ -137,6 +139,11 @@ private:
     void loadExistingThreads();
     QString generateChatTitle(int chatNumber);
     void cacheTabs();
+
+    // Pushes the literature scope of the given thread into the input bar chips
+    // and into the agent. Called on tab switches and whenever the scope changes,
+    // so both always describe the conversation that is actually on screen.
+    void applyLiteratureSelection(const QString &threadId);
     
     // Member variables (order must match constructor initialization list)
     AgentLoop *m_agent;

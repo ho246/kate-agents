@@ -11,6 +11,8 @@
 #include <QDateTime>
 #include <QList>
 
+#include "literatureselection.h"
+
 struct ToolCall {
     QString id;
     QString name;
@@ -61,6 +63,14 @@ struct ConversationThread {
     QList<LLMMessage> messages;
     QString currentModel;
     bool isActive = false;
+
+    // Papers the user selected in the literature popup for this conversation.
+    //
+    // Scope, not content: the extracted text stays in the LiteratureStore and is
+    // fetched through tools, so a thread with ten papers selected still costs
+    // only the one line per paper that the system prompt needs. Stored per
+    // thread because two chats about different papers must not share a scope.
+    LiteratureSelection literature;
 };
 
 class LLMProvider : public QObject

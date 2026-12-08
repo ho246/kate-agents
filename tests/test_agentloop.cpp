@@ -534,6 +534,91 @@ private slots:
                  qPrintable(stored[0].content));
     }
 
+    /**
+     * The literature selection must reach the model as an ephemeral system
+     * context block: ids and titles, never the paper text (that would cost tens
+     * of thousands of tokens per turn), and never written into the thread.
+     */
+    void testLiteratureSelectionInjectedIntoSystemPrompt()
+    {
+        MockLLMProvider provider;
+        ToolRegistry registry;
+        AgentLoop loop(&provider, &registry);
+        loop.setSystemPrompt(QStringLiteral("BASE PROMPT"));
+
+        ConversationThread thread = loop.createThread();
+
+        LiteratureSelectionEntry entry;
+        entry.documentId = 7;
+        entry.title = QStringLiteral("Attention Is All You Need");
+        entry.year = 2017;
+        entry.itemCount = 214;
+        entry.equationCount = 2;
+
+        LiteratureSelection selection;
+        selection.append(entry);
+        loop.setLiteratureSelection(thread.id, selection);
+
+        loop.addUserMessage(thread.id, QStringLiteral("hi"));
+        loop.executeTurn(thread.id);
+
+        QCOMPARE(provider.capturedRequests.size(), size_t(1));
+        const QString sys = MockLLMProvider::systemTextOf(provider.capturedRequests[0]);
+        QVERIFY2(sys.contains(QStringLiteral("Selected Literature")), qPrintable(sys));
+        QVERIFY2(sys.contains(QStringLiteral("[7] Attention Is All You Need (2017)")), qPrintable(sys));
+        QVERIFY2(sys.contains(QStringLiteral("214 passages")), qPrintable(sys));
+        QVERIFY2(sys.contains(QStringLiteral("2 equations")), qPrintable(sys));
+        // The profile prompt must survive alongside the injected selection.
+        QVERIFY2(sys.contains(QStringLiteral("BASE PROMPT")), qPrintable(sys));
+
+        // ... and it must not be persisted into the stored thread, exactly like
+        // the iteration budget.
+        auto &threads = loop.getThreads();
+        QCOMPARE(threads[thread.id].messages[0].content, QStringLiteral("BASE PROMPT"));
+    }
+
+    // No selection means no block at all: threads that never touch literature
+    // must not pay for boilerplate.
+    void testEmptyLiteratureSelectionInjectesNothing()
+    {
+        MockLLMProvider provider;
+        ToolRegistry registry;
+        AgentLoop loop(&provider, &registry);
+        loop.setSystemPrompt(QStringLiteral("BASE PROMPT"));
+
+        ConversationThread thread = loop.createThread();
+        loop.addUserMessage(thread.id, QStringLiteral("hi"));
+        loop.executeTurn(thread.id);
+
+        const QString sys = MockLLMProvider::systemTextOf(provider.capturedRequests[0]);
+        QVERIFY2(!sys.contains(QStringLiteral("Selected Literature")), qPrintable(sys));
+    }
+
+    // The scope lives on the thread, so two conversations can point at
+    // different papers without interfering.
+    void testLiteratureSelectionIsPerThread()
+    {
+        MockLLMProvider provider;
+        ToolRegistry registry;
+        AgentLoop loop(&provider, &registry);
+
+        ConversationThread first = loop.createThread();
+        ConversationThread second = loop.createThread();
+
+        LiteratureSelectionEntry entry;
+        entry.documentId = 42;
+        entry.title = QStringLiteral("Only In First");
+        LiteratureSelection selection;
+        selection.append(entry);
+
+        loop.setLiteratureSelection(first.id, selection);
+
+        auto &threads = loop.getThreads();
+        QCOMPARE(threads[first.id].literature.size(), 1);
+        QCOMPARE(threads[first.id].literature.documentIds(), QList<qint64>{42});
+        QVERIFY(threads[second.id].literature.isEmpty());
+    }
+
     // Accessors must report the live values used by the loop.
     void testIterationAccessors()
     {

@@ -5,6 +5,8 @@
 #include <QString>
 #include <QStringList>
 
+#include "literatureselection.h"
+
 #include <memory>
 
 class QLabel;
@@ -111,9 +113,34 @@ public:
      */
     QList<qint64> selectedDocumentIds() const;
 
+    /**
+     * @brief The selection as scope entries, ready to be handed to the agent.
+     *
+     * Titles, years and counts are filled from the store when it is available,
+     * so the caller gets a self-contained record it can show in the UI and
+     * persist without going back to the database.
+     */
+    QList<LiteratureSelectionEntry> selectedLiteratureEntries() const;
+
+    /**
+     * @brief Re-selects papers the owner already had selected.
+     *
+     * Called by the owner when the popup is opened for a conversation that
+     * already has a scope, so reopening it shows the current selection instead
+     * of an empty list. Ids that are not in the library are ignored.
+     */
+    void setSelectedDocumentIds(const QList<qint64> &documentIds);
+
 signals:
-    // Emitted right before the popup closes via the Accept button.
-    void entriesAccepted(const QStringList &entries);
+    /**
+     * @brief Emitted right before the popup closes via the Accept button.
+     *
+     * Carries the selected papers including their document ids. The older
+     * string-only signal was not enough to identify a paper: titles repeat and
+     * the display text carries a "(year)" suffix, so parsing an id back out of
+     * it was never reliable.
+     */
+    void literatureAccepted(const QList<LiteratureSelectionEntry> &entries);
 
 private slots:
     void onSelectionChanged();

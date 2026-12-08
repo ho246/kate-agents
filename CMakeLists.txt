@@ -47,6 +47,7 @@ set(PROJECT_SOURCES
     src/agentloop.h
     src/agentloop.cpp
     src/llmprovider.h
+    src/literatureselection.h
     src/openaiprovider.h
     src/openaiprovider.cpp
     src/permissionmanager.h
@@ -94,6 +95,14 @@ set(PROJECT_SOURCES
     src/codebaseindexer.cpp
     src/tools/codebasesearchtool.h
     src/tools/codebasesearchtool.cpp
+    src/tools/literaturetoolutils.h
+    src/tools/literaturesearchtool.h
+    src/tools/literaturesearchtool.cpp
+    src/tools/literatureequationtool.h
+    src/tools/literatureequationtool.cpp
+    src/tools/literaturereadtool.h
+    src/tools/literaturereadtool.cpp
+    src/literatureselection.h
     src/customtool.h
     src/customtool.cpp
     src/customtoolmanager.h
@@ -110,6 +119,8 @@ set(PROJECT_SOURCES
     src/ui/threadview.cpp
     src/ui/syntaxhighlighter.h
     src/ui/syntaxhighlighter.cpp
+    src/ui/latexrenderer.h
+    src/ui/latexrenderer.cpp
     src/ui/diffpreviewdialog.h
     src/ui/diffpreviewdialog.cpp
     src/ui/thinkingpopup.h

@@ -22,6 +22,16 @@ public:
     bool saveThread(const ConversationThread &thread);
     bool saveAllThreads(const QMap<QString, ConversationThread> &threads);
     bool deleteThread(const QString &threadId);
+
+    /**
+     * @brief Persists the literature selection of a thread on its own.
+     *
+     * Used when the user changes the selected papers without touching the
+     * conversation. Kept separate from saveThread() so a selection change does
+     * not have to go through the whole message list.
+     */
+    bool saveLiteratureSelection(const QString &threadId, const LiteratureSelection &selection);
+    LiteratureSelection loadLiteratureSelection(const QString &threadId);
     void setCurrentProjectId(const QString &projectId);
 
     void setStorageBackend(IThreadStorage *storage);

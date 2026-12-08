@@ -40,6 +40,29 @@ public:
     void executeTurn(const QString &threadId, const QString &model = QString());
 
     void setSystemPrompt(const QString &prompt);
+
+    /**
+     * @brief Records which papers the user selected for a conversation.
+     *
+     * The selection is scope, not content: it is injected into the system prompt
+     * as a list of ids and titles on every request (see buildRequest()), and it
+     * is persisted with the thread so reopening a chat restores it.
+     *
+     * Safe to call while idle and between turns; it does not disturb a running
+     * turn, whose request has already been built.
+     */
+    void setLiteratureSelection(const QString &threadId, const LiteratureSelection &selection);
+
+    /**
+     * @brief Scope the literature tools resolve against.
+     *
+     * The tools run on a worker thread and cannot read the thread map, so the
+     * agent publishes the scope of the running turn here whenever a turn starts
+     * (see executeTurn). Ownership stays with the caller: AgentLoop only writes
+     * to it.
+     */
+    void setLiteratureScope(LiteratureScope *scope) { m_literatureScope = scope; }
+    LiteratureScope *literatureScope() const { return m_literatureScope; }
     void setMaxIterations(int max);
     int maxIterations();
     int currentIteration();
@@ -89,6 +112,7 @@ private:
     ToolRegistry *m_registry = nullptr;
     ThreadStorage *m_threadStorage = nullptr;
     KTextEditor::MainWindow *m_mainWindow = nullptr;
+    LiteratureScope *m_literatureScope = nullptr;
     QString m_systemPrompt;
     int m_maxIterations = 40;
     int m_currentIteration = 0;

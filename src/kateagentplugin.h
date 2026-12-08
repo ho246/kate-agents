@@ -22,6 +22,7 @@ class CodebaseIndexer;
 class CustomToolManager;
 class AuditLogger;
 class ProjectSandbox;
+class LiteratureScope;
 
 class KateAgentPlugin : public KTextEditor::Plugin
 {
@@ -61,6 +62,9 @@ private:
     ConfigManager *m_config = nullptr;
     PermissionManager *m_permissions = nullptr;
     CodebaseIndexer *m_codebaseIndexer = nullptr;
+    // Papers selected per conversation, shared between AgentLoop (writer) and
+    // the literature tools (readers on their own worker threads).
+    LiteratureScope *m_literatureScope = nullptr;
     CustomToolManager *m_customToolManager = nullptr;
     AuditLogger *m_auditLogger = nullptr;
     ContextMenuHandler *m_contextMenuHandler = nullptr;

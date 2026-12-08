@@ -60,6 +60,35 @@ public:
                             const QString &title = QString()) = 0;
 
     /**
+     * @brief Load the literature selection recorded for a thread.
+     *
+     * The selection belongs to the conversation ("these papers are in play
+     * here"), not to the library, so it is stored next to the messages. A
+     * backend that cannot persist it simply returns nothing: losing the scope
+     * on restart is a much smaller problem than failing to load the thread.
+     */
+    virtual LiteratureSelection loadThreadSelection(const QString &threadId)
+    {
+        Q_UNUSED(threadId)
+        return LiteratureSelection();
+    }
+
+    /**
+     * @brief Persist the literature selection of a thread.
+     *
+     * Implementations must merge this into the existing thread record rather
+     * than rewriting it, because messages arrive through saveThread() and the
+     * two calls happen independently.
+     */
+    virtual bool saveThreadSelection(const QString &threadId,
+                                     const LiteratureSelection &selection)
+    {
+        Q_UNUSED(threadId)
+        Q_UNUSED(selection)
+        return true;
+    }
+
+    /**
      * @brief Delete a thread.
      * @param threadId The thread identifier.
      * @return true if deletion succeeded, false otherwise.

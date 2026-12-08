@@ -4,6 +4,8 @@
 
 #include <KLocalizedString>
 
+#include <QHash>
+
 #include <QAbstractItemView>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -37,6 +39,10 @@ LiteraturePopup::LiteraturePopup(QWidget *parent, LiteratureStore *store)
     : QDialog(parent)
     , m_store(store)
 {
+    // QSignalSpy and queued connections need the type registered; the selection
+    // entry is a plain struct, so Qt cannot infer this on its own.
+    qRegisterMetaType<QList<LiteratureSelectionEntry>>("QList<LiteratureSelectionEntry>");
+
     setupUi();
 
     // Fill the list from the library. setStore() also handles the status of the
@@ -390,6 +396,84 @@ QList<qint64> LiteraturePopup::selectedDocumentIds() const
     return ids;
 }
 
+QList<LiteratureSelectionEntry> LiteraturePopup::selectedLiteratureEntries() const
+{
+    QList<LiteratureSelectionEntry> entries;
+    if (m_selectionOrder.isEmpty()) {
+        return entries;
+    }
+
+    // One query for the whole library rather than one per selected row: the
+    // list is bounded by MaxSelection, but the document lookup also fills in the
+    // counts the agent's prompt shows, and those cost a join.
+    QHash<qint64, LiteratureDocument> known;
+    if (storeAvailable()) {
+        const QVector<LiteratureDocument> documents = m_store->documents(0, true);
+        for (const LiteratureDocument &doc : documents) {
+            known.insert(doc.id, doc);
+        }
+    }
+
+    for (const QListWidgetItem *item : m_selectionOrder) {
+        if (!item) {
+            continue;
+        }
+        const QVariant data = item->data(DocumentIdRole);
+        if (!data.isValid() || data.toLongLong() <= 0) {
+            continue;
+        }
+
+        LiteratureSelectionEntry entry;
+        entry.documentId = data.toLongLong();
+
+        const auto it = known.constFind(entry.documentId);
+        if (it != known.constEnd()) {
+            entry.title = it->title;
+            entry.year = it->year;
+            entry.itemCount = it->itemCount;
+            entry.equationCount = m_store->equationCount(entry.documentId);
+        } else {
+            // No store (or the row vanished): fall back to the display text so
+            // the caller still gets something nameable for the UI.
+            entry.title = item->text();
+        }
+
+        entries.append(entry);
+    }
+
+    return entries;
+}
+
+void LiteraturePopup::setSelectedDocumentIds(const QList<qint64> &documentIds)
+{
+    const QSignalBlocker blocker(m_listWidget);
+    m_selectionOrder.clear();
+
+    for (int i = 0; i < m_listWidget->count(); ++i) {
+        m_listWidget->item(i)->setSelected(false);
+    }
+
+    // Rebuild the order from the ids given, so the popup reports the selection
+    // back in the order the owner had it.
+    for (const qint64 id : documentIds) {
+        if (m_selectionOrder.size() >= MaxSelection) {
+            break;
+        }
+        for (int i = 0; i < m_listWidget->count(); ++i) {
+            QListWidgetItem *item = m_listWidget->item(i);
+            const QVariant data = item->data(DocumentIdRole);
+            if (!data.isValid() || data.toLongLong() != id) {
+                continue;
+            }
+            item->setSelected(true);
+            m_selectionOrder.append(item);
+            break;
+        }
+    }
+
+    updateSelectionState();
+}
+
 void LiteraturePopup::onSelectionChanged()
 {
     // Keep track of the selection order and enforce the maximum number of
@@ -540,8 +624,9 @@ void LiteraturePopup::onIngestBatchFinished(int succeeded, int failed, int skipp
 
 void LiteraturePopup::onAcceptClicked()
 {
-    const QStringList entries = selectedEntries();
-    emit entriesAccepted(entries);
+    // Emit before accept() so the receiver still sees an open popup if it wants
+    // to re-seed the selection.
+    emit literatureAccepted(selectedLiteratureEntries());
     accept();
 }
 

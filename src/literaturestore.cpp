@@ -1337,6 +1337,132 @@ std::optional<LiteratureItem> LiteratureStore::item(qint64 itemId) const
     return itemFromQuery(query);
 }
 
+QVector<LiteratureItem> LiteratureStore::itemsOnPage(qint64 docId, int page) const
+{
+    clearError();
+    QVector<LiteratureItem> result;
+    if (!ensureOpen()) {
+        return result;
+    }
+    if (docId <= 0 || page <= 0) {
+        setError(Error::InvalidArgument, QStringLiteral("itemsOnPage() needs a document and a positive page"));
+        return result;
+    }
+
+    // Ordered by ordinal rather than by bbox: Docling's reading order is what a
+    // reader follows, and bbox order differs for multi-column layouts.
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery query(db);
+    query.prepare(QStringLiteral(
+        "SELECT * FROM items WHERE doc_id = ? AND page = ? ORDER BY ordinal, id"));
+    query.addBindValue(docId);
+    query.addBindValue(page);
+    if (!query.exec()) {
+        setError(Error::QueryFailed, query.lastError().text());
+        return result;
+    }
+
+    while (query.next()) {
+        result.append(itemFromQuery(query));
+    }
+    return result;
+}
+
+QVector<LiteratureItem> LiteratureStore::itemsAround(qint64 docId, int ordinal,
+                                                    int before, int after) const
+{
+    clearError();
+    QVector<LiteratureItem> result;
+    if (!ensureOpen()) {
+        return result;
+    }
+    if (docId <= 0) {
+        setError(Error::InvalidArgument, QStringLiteral("itemsAround() needs a document"));
+        return result;
+    }
+
+    const int preceding = qMax(0, before);
+    const int following = qMax(0, after);
+
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+
+    // The centre and its predecessors come from one query: "ordinal <= ?" with a
+    // DESC ordering and a LIMIT keeps the closest neighbours rather than the
+    // first ones in the document. Results arrive newest-first and are reversed
+    // for reading order. Selecting by ordering instead of by arithmetic on
+    // ordinal keeps the window full when the document has gaps (skipped items,
+    // partial ingestion).
+    {
+        QSqlQuery earlier(db);
+        earlier.prepare(QStringLiteral(
+            "SELECT * FROM items WHERE doc_id = ? AND ordinal <= ? "
+            "ORDER BY ordinal DESC, id DESC LIMIT %1").arg(preceding + 1));
+        earlier.addBindValue(docId);
+        earlier.addBindValue(ordinal);
+        if (!earlier.exec()) {
+            setError(Error::QueryFailed, earlier.lastError().text());
+            return result;
+        }
+        while (earlier.next()) {
+            result.prepend(itemFromQuery(earlier));
+        }
+    }
+
+    // Successors use a strict ">": the centre was already collected above, so
+    // anything sharing its ordinal must not be added twice.
+    if (following > 0) {
+        QSqlQuery later(db);
+        later.prepare(QStringLiteral(
+            "SELECT * FROM items WHERE doc_id = ? AND ordinal > ? "
+            "ORDER BY ordinal, id LIMIT %1").arg(following));
+        later.addBindValue(docId);
+        later.addBindValue(ordinal);
+        if (!later.exec()) {
+            setError(Error::QueryFailed, later.lastError().text());
+            return result;
+        }
+        while (later.next()) {
+            result.append(itemFromQuery(later));
+        }
+    }
+
+    return result;
+}
+
+QVector<LiteratureItem> LiteratureStore::itemsFrom(qint64 docId, int fromOrdinal, int limit) const
+{
+    clearError();
+    QVector<LiteratureItem> result;
+    if (!ensureOpen()) {
+        return result;
+    }
+    if (docId <= 0) {
+        setError(Error::InvalidArgument, QStringLiteral("itemsFrom() needs a document"));
+        return result;
+    }
+
+    QString sql = QStringLiteral(
+        "SELECT * FROM items WHERE doc_id = ? AND ordinal >= ? ORDER BY ordinal, id");
+    if (limit > 0) {
+        sql += QStringLiteral(" LIMIT %1").arg(limit);
+    }
+
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery query(db);
+    query.prepare(sql);
+    query.addBindValue(docId);
+    query.addBindValue(qMax(0, fromOrdinal));
+    if (!query.exec()) {
+        setError(Error::QueryFailed, query.lastError().text());
+        return result;
+    }
+
+    while (query.next()) {
+        result.append(itemFromQuery(query));
+    }
+    return result;
+}
+
 QByteArray LiteratureStore::rawJson(qint64 docId) const
 {
     clearError();

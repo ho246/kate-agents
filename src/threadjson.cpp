@@ -225,6 +225,68 @@ QString ThreadJsonStorage::loadThreadTitle(const QString &threadId)
     return threadObj["title"].toString();
 }
 
+LiteratureSelection ThreadJsonStorage::loadThreadSelection(const QString &threadId)
+{
+    QString projectId = getCurrentProjectId();
+    QJsonObject root = loadThreadsFile(projectId);
+
+    QString prefix = getProjectPrefix(projectId);
+    QString threadsKey = prefix + "threads";
+
+    if (!root.contains(threadsKey) || !root[threadsKey].isObject()) {
+        return LiteratureSelection();
+    }
+
+    QJsonObject threadsObj = root[threadsKey].toObject();
+    if (!threadsObj.contains(threadId) || !threadsObj[threadId].isObject()) {
+        return LiteratureSelection();
+    }
+
+    QJsonObject threadObj = threadsObj[threadId].toObject();
+    return LiteratureSelection::fromJsonArray(threadObj["literature"].toArray());
+}
+
+bool ThreadJsonStorage::saveThreadSelection(const QString &threadId, const LiteratureSelection &selection)
+{
+    QString projectId = getCurrentProjectId();
+    QJsonObject root = loadThreadsFile(projectId);
+
+    QString prefix = getProjectPrefix(projectId);
+    QString threadsKey = prefix + "threads";
+
+    if (!root.contains(threadsKey) || !root[threadsKey].isObject()) {
+        root[threadsKey] = QJsonObject();
+    }
+
+    QJsonObject threadsObj = root[threadsKey].toObject();
+
+    // Merge into the existing record instead of building a fresh one: messages,
+    // model and title are written by saveThread() and a selection change must
+    // never drop them.
+    //
+    // A thread without a record yet is skipped rather than created. Otherwise a
+    // selection made before the first message would leave behind a message-less
+    // thread, which loadAllThreads() turns into an empty chat tab on next start.
+    // The selection is not lost: AgentLoop keeps it in memory and the next
+    // saveThread() writes it together with the first message.
+    if (!threadsObj.contains(threadId)) {
+        return true;
+    }
+    QJsonObject threadObj = threadsObj.value(threadId).toObject();
+    if (selection.isEmpty()) {
+        // Clearing the selection is a real state, so the key is removed rather
+        // than left behind as an empty array.
+        threadObj.remove(QStringLiteral("literature"));
+    } else {
+        threadObj[QStringLiteral("literature")] = selection.toJsonArray();
+    }
+
+    threadsObj[threadId] = threadObj;
+    root[threadsKey] = threadsObj;
+
+    return saveThreadsFile(projectId, root);
+}
+
 bool ThreadJsonStorage::saveThread(const QString &threadId, const QList<LLMMessage> &messages, const QString &currentModel, const QString &title)
 {
     QString projectId = getCurrentProjectId();

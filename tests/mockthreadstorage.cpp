@@ -45,6 +45,19 @@ bool MockThreadStorage::deleteThread(const QString &threadId)
     m_threads.remove(threadId);
     m_titles.remove(threadId);
     m_models.remove(threadId);
+    m_selections.remove(threadId);
+    return true;
+}
+
+LiteratureSelection MockThreadStorage::loadThreadSelection(const QString &threadId)
+{
+    return m_selections.value(threadId);
+}
+
+bool MockThreadStorage::saveThreadSelection(const QString &threadId,
+                                           const LiteratureSelection &selection)
+{
+    m_selections.insert(threadId, selection);
     return true;
 }
 
@@ -53,4 +66,5 @@ void MockThreadStorage::clear()
     m_threads.clear();
     m_titles.clear();
     m_models.clear();
+    m_selections.clear();
 }

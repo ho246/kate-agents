@@ -20,6 +20,9 @@ public:
                     const QList<LLMMessage> &messages,
                     const QString &currentModel = QString(),
                     const QString &title = QString()) override;
+    LiteratureSelection loadThreadSelection(const QString &threadId) override;
+    bool saveThreadSelection(const QString &threadId,
+                             const LiteratureSelection &selection) override;
     bool deleteThread(const QString &threadId) override;
     void clear();
 
@@ -27,6 +30,7 @@ private:
     QMap<QString, QList<LLMMessage>> m_threads;
     QMap<QString, QString> m_titles;
     QMap<QString, QString> m_models;
+    QMap<QString, LiteratureSelection> m_selections;
 };
 
 #endif

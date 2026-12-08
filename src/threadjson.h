@@ -24,6 +24,8 @@ public:
     QStringList listThreadsForProject(const QString &projectId) override;
     QList<LLMMessage> loadThread(const QString &threadId) override;
     QString loadThreadTitle(const QString &threadId) override;
+    LiteratureSelection loadThreadSelection(const QString &threadId) override;
+    bool saveThreadSelection(const QString &threadId, const LiteratureSelection &selection) override;
     bool saveThread(const QString &threadId, const QList<LLMMessage> &messages, const QString &currentModel = QString(), const QString &title = QString()) override;
     bool deleteThread(const QString &threadId) override;
 

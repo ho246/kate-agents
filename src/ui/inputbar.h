@@ -13,6 +13,8 @@
 #include <QLabel>
 #include <QTimer>
 
+#include "literatureselection.h"
+
 class FileMentionPopup;
 class AgentLoop;
 
@@ -47,6 +49,17 @@ public:
     void setAgentLoop(AgentLoop *agentLoop) { m_agentLoop = agentLoop; }
     void showErrorWithRetry(const QString &error);
 
+    /**
+     * @brief Shows which papers the agent currently treats as source material.
+     *
+     * Without this the popup's Accept button gives no feedback at all: the
+     * selection would silently change what the agent reads and the user would
+     * have no way to tell whether it took effect. The chips are display-only;
+     * the authoritative list lives in the conversation thread.
+     */
+    void setLiteratureSelection(const LiteratureSelection &selection);
+    LiteratureSelection literatureSelection() const { return m_literatureSelection; }
+
 signals:
     void sendMessage(const QString &message);
     void stopRequested();
@@ -54,6 +67,14 @@ signals:
     void systemPromptChanged(const QString &prompt);
     void retryRequested();
     void literatureRequested();
+
+    /**
+     * @brief Emitted when the user removes a paper from the selection chips.
+     *
+     * The selection itself is owned by the conversation, so the input bar only
+     * reports the request and leaves changing it to the panel.
+     */
+    void literatureRemoveRequested(qint64 documentId);
 
 private slots:
     void onSendClicked();
@@ -67,6 +88,12 @@ private:
     void showAutocompletePopup(int atIndex);
     void findFilesRecursive(const QDir &dir, const QString &prefix, QStringList &result, int depth);
     void insertFilePath(const QString &filePath);
+
+    // Rebuilds the chip row from m_literatureSelection. Hidden entirely when
+    // nothing is selected, so the input keeps its compact default height.
+    void rebuildLiteratureChips();
+    // Height the chip row contributes, 0 when it is hidden.
+    int literatureChipHeight() const;
     
     QTextEdit *m_inputEdit;
     QPushButton *m_literatureButton;
@@ -78,6 +105,9 @@ private:
     AgentLoop *m_agentLoop = nullptr;
     QLabel *m_loadingIndicator;
     QTimer *m_loadingTimer;
+    QWidget *m_literatureChipRow = nullptr;
+    QHBoxLayout *m_literatureChipLayout = nullptr;
+    LiteratureSelection m_literatureSelection;
     bool m_isRunning;
     bool m_doclingEnabled = false;
     int m_loadingDotCount;

@@ -31,6 +31,17 @@ InputBar::InputBar(QWidget *parent)
     m_inputEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     m_inputEdit->setFrameStyle(QFrame::StyledPanel | QFrame::Plain);
     connect(m_inputEdit, &QTextEdit::textChanged, this, &InputBar::onTextChanged);
+
+    // Chip row for the papers the agent currently treats as source material.
+    // Sits above the editor and stays hidden until something is selected, so a
+    // conversation that never uses literature looks exactly as before.
+    m_literatureChipRow = new QWidget(this);
+    m_literatureChipLayout = new QHBoxLayout(m_literatureChipRow);
+    m_literatureChipLayout->setContentsMargins(0, 0, 0, 0);
+    m_literatureChipLayout->setSpacing(4);
+    m_literatureChipRow->setVisible(false);
+    mainLayout->addWidget(m_literatureChipRow);
+
     mainLayout->addWidget(m_inputEdit, 1);
     
 
@@ -133,6 +144,63 @@ void InputBar::setDoclingEnabled(bool enabled)
 {
     m_doclingEnabled = enabled;
     m_literatureButton->setVisible(enabled && !m_isRunning);
+}
+
+void InputBar::setLiteratureSelection(const LiteratureSelection &selection)
+{
+    m_literatureSelection = selection;
+    rebuildLiteratureChips();
+}
+
+void InputBar::rebuildLiteratureChips()
+{
+    if (!m_literatureChipRow || !m_literatureChipLayout) {
+        return;
+    }
+
+    // Rebuild from scratch: the list is at most a handful of entries, and
+    // diffing it in place would be more code than it saves.
+    while (QLayoutItem *item = m_literatureChipLayout->takeAt(0)) {
+        if (QWidget *widget = item->widget()) {
+            widget->deleteLater();
+        }
+        delete item;
+    }
+
+    const QList<LiteratureSelectionEntry> entries = m_literatureSelection.entries();
+    if (entries.isEmpty()) {
+        m_literatureChipRow->setVisible(false);
+        return;
+    }
+
+    auto *label = new QLabel(i18n("Literature:"), m_literatureChipRow);
+    label->setToolTip(i18n("Papers the agent uses as source material for this chat"));
+    m_literatureChipLayout->addWidget(label);
+
+    for (const LiteratureSelectionEntry &entry : entries) {
+        auto *chip = new QPushButton(m_literatureChipRow);
+        chip->setToolTip(i18n("Remove \"%1\" from this chat", entry.displayText()));
+
+        // A close glyph on the button itself keeps the chip a single click
+        // target: removing and opening the popup are different gestures, and a
+        // separate button per chip would crowd the row.
+        chip->setText(QStringLiteral("%1 \u2715").arg(entry.displayText()));
+        chip->setCursor(Qt::PointingHandCursor);
+        chip->setStyleSheet(
+            "QPushButton { background-color: palette(button); color: palette(button-text); "
+            "border: 1px solid palette(mid); border-radius: 9px; padding: 2px 8px; } "
+            "QPushButton:hover { background-color: palette(light); }");
+
+        const qint64 documentId = entry.documentId;
+        connect(chip, &QPushButton::clicked, this, [this, documentId]() {
+            emit literatureRemoveRequested(documentId);
+        });
+
+        m_literatureChipLayout->addWidget(chip);
+    }
+
+    m_literatureChipLayout->addStretch();
+    m_literatureChipRow->setVisible(true);
 }
 
 void InputBar::setRunningState(bool running)
@@ -346,14 +414,25 @@ QSize InputBar::minimumSizeHint() const
 {
     int editMinHeight = m_inputEdit->fontMetrics().lineSpacing() * 2;  // Reduced from 3 to 2 lines
     int bottomRowAndMargins = 55;
-    return QSize(0, editMinHeight + bottomRowAndMargins);
+    return QSize(0, editMinHeight + bottomRowAndMargins + literatureChipHeight());
+}
+
+int InputBar::literatureChipHeight() const
+{
+    // The chip row is a real part of the layout, so it has to be part of the
+    // height calculations too: otherwise selecting papers squeezes the editor
+    // by exactly the height of the chips.
+    if (!m_literatureChipRow || !m_literatureChipRow->isVisible()) {
+        return 0;
+    }
+    return m_literatureChipRow->sizeHint().height() + 6; // + layout spacing
 }
 
 QSize InputBar::sizeHint() const
 {
     int contentHeight = m_inputEdit->document()->documentLayout()->documentSize().height();
     int bottomRowAndMargins = 55;
-    int totalHeight = contentHeight + bottomRowAndMargins;
+    int totalHeight = contentHeight + bottomRowAndMargins + literatureChipHeight();
     if (totalHeight > 250) {
         totalHeight = 250;
     }

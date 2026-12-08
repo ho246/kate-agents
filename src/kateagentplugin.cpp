@@ -24,6 +24,10 @@
 #include "tools/batchededitstool.h"
 #include "codebaseindexer.h"
 #include "tools/codebasesearchtool.h"
+#include "tools/literaturesearchtool.h"
+#include "tools/literatureequationtool.h"
+#include "tools/literaturereadtool.h"
+#include "literatureselection.h"
 #include "customtoolmanager.h"
 #include "auditlogger.h"
 #include <KActionCollection>
@@ -188,6 +192,14 @@ KateAgentPlugin::KateAgentPlugin(QObject *parent, const QVariantList &) : KTextE
     m_codebaseIndexer = new CodebaseIndexer(this);
     m_customToolManager = new CustomToolManager(this);
     m_auditLogger = new AuditLogger(this);
+
+    // Shared, thread-safe record of which papers the running conversation is
+    // scoped to. The agent writes it when a turn starts; the literature tools
+    // read it from their own worker thread.
+    m_literatureScope = new LiteratureScope();
+    if (m_agentLoop) {
+        m_agentLoop->setLiteratureScope(m_literatureScope);
+    }
     
     // Wire PermissionManager into ToolRegistry
     m_registry->setPermissionManager(m_permissions);
@@ -221,6 +233,14 @@ KateAgentPlugin::KateAgentPlugin(QObject *parent, const QVariantList &) : KTextE
     m_registry->registerTool(new ApplyDiffTool(this, m_sandbox));
     m_registry->registerTool(new BatchedEditTool(this, m_sandbox));
     m_registry->registerTool(new CodebaseSearchTool(m_codebaseIndexer, this));
+
+    // Literature access. Registered unconditionally: whether the user has
+    // uploaded anything is a question the tools answer, and hiding the tools
+    // when the library is empty would make the model believe it has no access
+    // to literature at all instead of telling the user to add some.
+    m_registry->registerTool(new LiteratureSearchTool(m_literatureScope, this));
+    m_registry->registerTool(new LiteratureEquationTool(m_literatureScope, this));
+    m_registry->registerTool(new LiteratureReadTool(m_literatureScope, this));
     
     // Register custom tools
     for (const QString &toolName : m_customToolManager->toolNames()) {
@@ -252,6 +272,12 @@ KateAgentPlugin::~KateAgentPlugin()
         // whenever visibility changes via toggle action
         m_config->save();
     }
+
+    // The literature tools hold a raw pointer to the scope, and the plugin
+    // member is not a QObject. Free it last, after the agent can no longer be
+    // running, so no in-flight tool call can dereference a dead scope.
+    delete m_literatureScope;
+    m_literatureScope = nullptr;
 }
 
 QObject *KateAgentPlugin::createView(KTextEditor::MainWindow *mw)

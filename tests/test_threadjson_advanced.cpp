@@ -415,6 +415,75 @@ private slots:
         QFile::remove(ThreadJsonStorage::getThreadFilePath(projectA));
         QFile::remove(ThreadJsonStorage::getThreadFilePath(projectB));
     }
+    /**
+     * The literature selection must round-trip through the thread file, and it
+     * must not clobber the messages that live in the same record.
+     */
+    void testLiteratureSelectionRoundTrip()
+    {
+        const QString threadId = QStringLiteral("lit-roundtrip-%1")
+                                     .arg(QDateTime::currentMSecsSinceEpoch());
+
+        QList<LLMMessage> msgs;
+        msgs.append({QStringLiteral("user"), QStringLiteral("hello"), QString(), QString(), QString()});
+        QVERIFY(m_storage->saveThread(threadId, msgs, QStringLiteral("model-x"),
+                                      QStringLiteral("Lit Chat")));
+
+        LiteratureSelectionEntry entry;
+        entry.documentId = 17;
+        entry.title = QStringLiteral("Deep Residual Learning");
+        entry.year = 2016;
+        entry.itemCount = 388;
+        entry.equationCount = 4;
+
+        LiteratureSelection selection;
+        selection.append(entry);
+        QVERIFY(m_storage->saveThreadSelection(threadId, selection));
+
+        // Messages, model and title must survive a selection-only save.
+        QCOMPARE(m_storage->loadThread(threadId).size(), 1);
+        QCOMPARE(m_storage->loadThread(threadId).at(0).content, QStringLiteral("hello"));
+        QCOMPARE(m_storage->loadThreadTitle(threadId), QStringLiteral("Lit Chat"));
+
+        const LiteratureSelection loaded = m_storage->loadThreadSelection(threadId);
+        QCOMPARE(loaded.size(), 1);
+        QCOMPARE(loaded.documentIds(), QList<qint64>{17});
+        QCOMPARE(loaded.entries().at(0).title, QStringLiteral("Deep Residual Learning"));
+        QCOMPARE(loaded.entries().at(0).year, 2016);
+        QCOMPARE(loaded.entries().at(0).itemCount, 388);
+        QCOMPARE(loaded.entries().at(0).equationCount, 4);
+
+        // Clearing is a real state, not a no-op.
+        QVERIFY(m_storage->saveThreadSelection(threadId, LiteratureSelection()));
+        QVERIFY(m_storage->loadThreadSelection(threadId).isEmpty());
+        QCOMPARE(m_storage->loadThread(threadId).size(), 1);
+    }
+
+    /**
+     * A scope set before the first message must not create a message-less
+     * thread record: that would show up as a phantom empty chat tab on restart.
+     */
+    void testSelectionBeforeFirstMessageCreatesNoThread()
+    {
+        const QString threadId = QStringLiteral("lit-early-%1")
+                                     .arg(QDateTime::currentMSecsSinceEpoch());
+
+        LiteratureSelectionEntry entry;
+        entry.documentId = 3;
+        LiteratureSelection selection;
+        selection.append(entry);
+
+        QVERIFY(m_storage->saveThreadSelection(threadId, selection));
+        QVERIFY2(!m_storage->listThreads().contains(threadId),
+                 "an empty thread record must not be created just to hold a scope");
+
+        // Once the conversation starts, the record exists and the scope is
+        // written along with it by ThreadStorage::saveThread().
+        QList<LLMMessage> msgs;
+        msgs.append({QStringLiteral("user"), QStringLiteral("first"), QString(), QString(), QString()});
+        QVERIFY(m_storage->saveThread(threadId, msgs));
+        QVERIFY(m_storage->listThreads().contains(threadId));
+    }
 };
 
 QTEST_MAIN(TestThreadJsonAdvanced)

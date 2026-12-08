@@ -440,6 +440,51 @@ public:
     std::optional<LiteratureItem> item(qint64 itemId) const;
 
     /**
+     * @brief Items on one page of a document, in reading order.
+     *
+     * A page is the addressing scheme a reader (and a citation like "p. 7") uses,
+     * but the store orders items by @c ordinal, which is document-wide. Filtering
+     * client-side would mean loading every row of the paper - text included -
+     * only to discard all but one page of it.
+     *
+     * @param docId Document to read.
+     * @param page 1-based page number, as reported by Docling.
+     * @return The items on that page; empty when the page has none or the
+     *         document has no provenance for it. Callers should distinguish that
+     *         from a failed query with lastErrorString().
+     */
+    QVector<LiteratureItem> itemsOnPage(qint64 docId, int page) const;
+
+    /**
+     * @brief Items around a given position in reading order.
+     *
+     * This is what turns a search hit into readable context: the hit identifies
+     * one item, and the caller wants the paragraph before and after it.
+     *
+     * @param docId Document to read.
+     * @param ordinal Position to centre on, from LiteratureItem::ordinal.
+     * @param before Number of preceding items to include.
+     * @param after Number of following items to include.
+     * @return The window in reading order, including the item at @c ordinal
+     *         itself when one exists. Ordinals need not be contiguous: the
+     *         neighbours are selected by ordering rather than by arithmetic on
+     *         ordinal, so a document with gaps still returns a full window.
+     */
+    QVector<LiteratureItem> itemsAround(qint64 docId, int ordinal, int before, int after) const;
+
+    /**
+     * @brief Items at or after a position in reading order.
+     *
+     * The sequential-reading primitive, and how a truncated read continues: pass
+     * the @c next_ordinal of the previous response to get the next slice.
+     *
+     * @param docId Document to read.
+     * @param fromOrdinal First ordinal to include; <= 0 starts at the beginning.
+     * @param limit Maximum number of items, <= 0 for no limit.
+     */
+    QVector<LiteratureItem> itemsFrom(qint64 docId, int fromOrdinal, int limit = 0) const;
+
+    /**
      * @brief Raw Docling JSON stored for a document, if any.
      */
     QByteArray rawJson(qint64 docId) const;

@@ -81,6 +81,9 @@ QMap<QString, ConversationThread> ThreadStorage::loadAllThreads(const QString &p
         ConversationThread thread;
         thread.id = threadId;  // Store ID without prefix
         thread.messages = messages;
+        // Read the scope back with the same key saveThread() writes with
+        // (thread.id), so the selection survives a restart.
+        thread.literature = m_storage->loadThreadSelection(threadId);
         
         threads[threadId] = thread;
     }
@@ -110,7 +113,34 @@ bool ThreadStorage::saveThread(const ConversationThread &thread)
         messages.append(lmMsg);
     }
     
-    return m_storage->saveThread(thread.id, messages, thread.currentModel, thread.title);
+    const bool messagesSaved =
+        m_storage->saveThread(thread.id, messages, thread.currentModel, thread.title);
+    if (!messagesSaved) {
+        return false;
+    }
+
+    // The selection lives in the same record but is written separately (see
+    // ThreadJsonStorage::saveThreadSelection), so it has to be saved explicitly:
+    // a conversation may have zero messages and a non-empty scope.
+    return m_storage->saveThreadSelection(thread.id, thread.literature);
+}
+
+bool ThreadStorage::saveLiteratureSelection(const QString &threadId, const LiteratureSelection &selection)
+{
+    if (!m_storage) {
+        m_storage = &ThreadJsonStorage::instance();
+    }
+
+    return m_storage->saveThreadSelection(threadId, selection);
+}
+
+LiteratureSelection ThreadStorage::loadLiteratureSelection(const QString &threadId)
+{
+    if (!m_storage) {
+        m_storage = &ThreadJsonStorage::instance();
+    }
+
+    return m_storage->loadThreadSelection(threadId);
 }
 
 bool ThreadStorage::saveAllThreads(const QMap<QString, ConversationThread> &threads)

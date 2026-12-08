@@ -62,6 +62,7 @@ add_test(NAME test_chatuiflow COMMAND test_chatuiflow)
 add_executable(test_threadview_streaming test_threadview_streaming.cpp
     ../src/ui/threadview.cpp
     ../src/ui/syntaxhighlighter.cpp
+    ../src/ui/latexrenderer.cpp
 )
 set_target_properties(test_threadview_streaming PROPERTIES AUTOMOC ON)
 target_link_libraries(test_threadview_streaming
@@ -79,6 +80,7 @@ add_test(NAME test_threadview_streaming COMMAND test_threadview_streaming)
 add_executable(test_threadview_ui test_threadview_ui.cpp
     ../src/ui/threadview.cpp
     ../src/ui/syntaxhighlighter.cpp
+    ../src/ui/latexrenderer.cpp
 )
 set_target_properties(test_threadview_ui PROPERTIES AUTOMOC ON)
 target_link_libraries(test_threadview_ui
@@ -106,6 +108,26 @@ target_link_libraries(test_syntaxhighlighter
     KF6::ConfigCore
 )
 add_test(NAME test_syntaxhighlighter COMMAND test_syntaxhighlighter)
+
+# LatexRenderer test
+# Also exercises the ThreadView markdown pass, which is where the renderer is
+# wired in, so threadview.cpp and its syntax-highlighting dependency are here.
+add_executable(test_latexrenderer test_latexrenderer.cpp
+    ../src/ui/latexrenderer.cpp
+    ../src/ui/threadview.cpp
+    ../src/ui/syntaxhighlighter.cpp
+)
+set_target_properties(test_latexrenderer PROPERTIES AUTOMOC ON)
+target_include_directories(test_latexrenderer PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_latexrenderer
+    Qt6::Test
+    Qt6::Core
+    Qt6::Widgets
+    Qt6::Concurrent
+    KF6::I18n
+    KF6::ConfigCore
+)
+add_test(NAME test_latexrenderer COMMAND test_latexrenderer)
 
 # Retry and Abort test
 add_executable(test_retry_abort test_retry_abort.cpp
@@ -354,6 +376,9 @@ add_test(NAME test_configmanager_utils COMMAND test_configmanager_utils)
 # ContextMenu events test
 add_executable(test_contextmenu_events test_contextmenu_events.cpp)
 set_target_properties(test_contextmenu_events PROPERTIES AUTOMOC ON)
+# agentpanel.h (pulled in for the context-menu wiring) reaches headers in src/,
+# e.g. literatureselection.h included by inputbar.h.
+target_include_directories(test_contextmenu_events PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_contextmenu_events
     Qt6::Test
     Qt6::Core
@@ -424,6 +449,41 @@ target_link_libraries(test_literaturepopup
     KF6::ConfigCore
 )
 add_test(NAME test_literaturepopup COMMAND test_literaturepopup)
+
+# Literature tools test
+# The tools open the default literature database themselves (they run on a worker
+# thread and must not borrow the panel's connection), so the store, the Docling
+# mapping and the client are compiled in here as well.
+add_executable(test_literaturetools test_literaturetools.cpp
+    ../src/tools/literaturesearchtool.h
+    ../src/tools/literaturesearchtool.cpp
+    ../src/tools/literatureequationtool.h
+    ../src/tools/literatureequationtool.cpp
+    ../src/tools/literaturereadtool.h
+    ../src/tools/literaturereadtool.cpp
+    ../src/toolregistry.cpp
+    ../src/auditlogger.cpp
+    ../src/permissionmanager.cpp
+    ../src/literaturestore.h
+    ../src/literaturestore.cpp
+    ../src/doclingdocument.h
+    ../src/doclingdocument.cpp
+)
+set_target_properties(test_literaturetools PROPERTIES AUTOMOC ON)
+target_include_directories(test_literaturetools PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_literaturetools
+    Qt6::Test
+    Qt6::Core
+    Qt6::Widgets
+    Qt6::Concurrent
+    Qt6::Network
+    Qt6::Sql
+    KF6::I18n
+    KF6::ConfigCore
+    # ToolRegistry pulls in ProjectSandbox, which needs the editor headers.
+    KF6::TextEditor
+)
+add_test(NAME test_literaturetools COMMAND test_literaturetools)
 
 # LiteratureStore test
 add_executable(test_literaturestore test_literaturestore.cpp
@@ -512,6 +572,7 @@ add_test(NAME test_llm_provider COMMAND test_llm_provider)
 add_executable(test_message_deletion test_message_deletion.cpp
     ../src/ui/threadview.cpp
     ../src/ui/syntaxhighlighter.cpp
+    ../src/ui/latexrenderer.cpp
 )
 set_target_properties(test_message_deletion PROPERTIES AUTOMOC ON)
 target_link_libraries(test_message_deletion

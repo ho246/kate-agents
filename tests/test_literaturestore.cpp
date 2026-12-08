@@ -166,6 +166,116 @@ private slots:
         QCOMPARE(reopened.schemaVersion(), LiteratureStore::SchemaVersion);
     }
 
+    /**
+     * Page addressing is the reader's unit ("p. 7"), but the store orders items
+     * by a document-wide ordinal, so it needs its own query rather than a
+     * client-side filter over every row of the paper.
+     */
+    void itemsOnPageFiltersByPage()
+    {
+        LiteratureStore store;
+        QVERIFY(store.open(QStringLiteral(":memory:")));
+
+        LiteratureDocument doc = makeDocument(QStringLiteral("hash-page"),
+                                              QStringLiteral("Paged"));
+        QVector<LiteratureItem> items = makeItems();
+        QVERIFY(store.storeDocument(doc, items, QJsonObject()));
+
+        const QVector<LiteratureItem> pageTwo = store.itemsOnPage(doc.id, 2);
+        QCOMPARE(pageTwo.size(), 2);
+        for (const LiteratureItem &item : pageTwo) {
+            QCOMPARE(item.page, 2);
+        }
+        // Reading order is ordinal order, whatever the page number.
+        QCOMPARE(pageTwo.at(0).text, QStringLiteral("Scaling laws for language models follow "
+                                                    "a power law with respect to compute."));
+        QCOMPARE(pageTwo.at(1).kind, QStringLiteral("table"));
+
+        QVERIFY(store.itemsOnPage(doc.id, 99).isEmpty());
+        QVERIFY(store.lastErrorString().isEmpty());
+    }
+
+    /**
+     * The window must be centred on the requested ordinal and stay in reading
+     * order, which is what turns a search hit into readable context.
+     */
+    void itemsAroundReturnsAWindowInReadingOrder()
+    {
+        LiteratureStore store;
+        QVERIFY(store.open(QStringLiteral(":memory:")));
+
+        LiteratureDocument doc = makeDocument(QStringLiteral("hash-around"),
+                                              QStringLiteral("Around"));
+        QVector<LiteratureItem> items = makeItems();
+        QVERIFY(store.storeDocument(doc, items, QJsonObject()));
+
+        const QVector<LiteratureItem> stored = store.items(doc.id);
+        QCOMPARE(stored.size(), 4);
+        const int centreOrdinal = stored.at(2).ordinal;
+
+        const QVector<LiteratureItem> window = store.itemsAround(doc.id, centreOrdinal, 1, 1);
+        QCOMPARE(window.size(), 3);
+        QCOMPARE(window.at(0).selfRef, QStringLiteral("#/texts/1"));
+        QCOMPARE(window.at(1).selfRef, QStringLiteral("#/texts/2"));
+        QCOMPARE(window.at(2).selfRef, QStringLiteral("#/tables/0"));
+
+        // Narrowing to the centre alone must still include it exactly once.
+        const QVector<LiteratureItem> onlyCentre = store.itemsAround(doc.id, centreOrdinal, 0, 0);
+        QCOMPARE(onlyCentre.size(), 1);
+        QCOMPARE(onlyCentre.at(0).selfRef, QStringLiteral("#/texts/2"));
+    }
+
+    /** A window at the very start or end must not error, just be short. */
+    void itemsAroundClampsAtDocumentEdges()
+    {
+        LiteratureStore store;
+        QVERIFY(store.open(QStringLiteral(":memory:")));
+
+        LiteratureDocument doc = makeDocument(QStringLiteral("hash-edges"),
+                                              QStringLiteral("Edges"));
+        QVector<LiteratureItem> items = makeItems();
+        QVERIFY(store.storeDocument(doc, items, QJsonObject()));
+
+        const QVector<LiteratureItem> stored = store.items(doc.id);
+        const int first = stored.first().ordinal;
+        const int last = stored.last().ordinal;
+
+        const QVector<LiteratureItem> atStart = store.itemsAround(doc.id, first, 5, 1);
+        QCOMPARE(atStart.size(), 2);
+        QCOMPARE(atStart.at(0).selfRef, QStringLiteral("#/texts/0"));
+
+        const QVector<LiteratureItem> atEnd = store.itemsAround(doc.id, last, 1, 5);
+        QCOMPARE(atEnd.size(), 2);
+        QCOMPARE(atEnd.at(1).selfRef, QStringLiteral("#/tables/0"));
+    }
+
+    /**
+     * itemsFrom is how a truncated read continues, so the ordinal it is given
+     * must be inclusive - otherwise one item is silently skipped per page.
+     */
+    void itemsFromIsInclusive()
+    {
+        LiteratureStore store;
+        QVERIFY(store.open(QStringLiteral(":memory:")));
+
+        LiteratureDocument doc = makeDocument(QStringLiteral("hash-from"),
+                                              QStringLiteral("From"));
+        QVector<LiteratureItem> items = makeItems();
+        QVERIFY(store.storeDocument(doc, items, QJsonObject()));
+
+        const QVector<LiteratureItem> stored = store.items(doc.id);
+        const int secondOrdinal = stored.at(1).ordinal;
+
+        const QVector<LiteratureItem> fromSecond = store.itemsFrom(doc.id, secondOrdinal, 2);
+        QCOMPARE(fromSecond.size(), 2);
+        QCOMPARE(fromSecond.at(0).selfRef, QStringLiteral("#/texts/1"));
+        QCOMPARE(fromSecond.at(1).selfRef, QStringLiteral("#/texts/2"));
+
+        // Past the end is empty, not an error.
+        QVERIFY(store.itemsFrom(doc.id, 9999, 0).isEmpty());
+        QVERIFY(store.lastErrorString().isEmpty());
+    }
+
     void searchBackendIsReported()
     {
         LiteratureStore store;

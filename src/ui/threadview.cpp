@@ -1,5 +1,6 @@
 #include "threadview.h"
 #include "llmprovider.h"
+#include "latexrenderer.h"
 #include "syntaxhighlighter.h"
 #include <KLocalizedString>
 #include <QTextDocument>
@@ -11,6 +12,9 @@
 #include <QResizeEvent>
 #include <QClipboard>
 #include <QApplication>
+#include <QRegularExpression>
+
+#include <algorithm>
 
 ThreadView::ThreadView(QWidget *parent)
     : QTextBrowser(parent)
@@ -70,6 +74,12 @@ ThreadView::ThreadView(QWidget *parent)
     docSheet += "h4 { font-size: 1em; }\n";
     docSheet += "h5 { font-size: 0.95em; }\n";
     docSheet += "h6 { font-size: 0.9em; }\n";
+    // Math. Qt has no MathML engine, so equations are translated to flat rich
+    // text by LatexRenderer; a monospace face keeps columns and operators
+    // aligned and distinguishes variables from prose.
+    docSheet += ".math-inline, .math-display { font-family: monospace; white-space: nowrap; }\n";
+    docSheet += ".math-inline { background-color: " + pal.color(QPalette::AlternateBase).name() + "; padding: 0 3px; border-radius: 3px; }\n";
+    docSheet += ".math-display { display: block; text-align: center; margin: 8px 0; padding: 4px 8px; border-radius: 4px; background-color: " + pal.color(QPalette::Base).lighter(105).name() + "; }\n";
     docSheet += "a { color: " + pal.color(QPalette::Highlight).name() + "; text-decoration: underline; }\n";
     docSheet += "hr { border: none; border-top: 1px solid " + pal.color(QPalette::Mid).name() + "; margin: 16px 0; opacity: 0.5; }\n";
     docSheet += ".model-label { color: " + pal.color(QPalette::Highlight).name() + "; font-size: 0.85em; font-weight: bold; display: block; margin-bottom: 4px; }\n";
@@ -157,7 +167,108 @@ QString ThreadView::parseMarkdownStatic(const QString &text, QMap<QString, QStri
     for (const auto &block : blocks) {
         result.replace(block.position, block.length, block.placeholder);
     }
-    
+
+    // Step 2: pull LaTeX math out of the text before the HTML escape and the
+    // inline-markdown rules run. Left in place it would be doubly damaged: the
+    // escape turns "<" into "&lt;" inside expressions like "a < b", and the
+    // emphasis rules eat the "*" of "\mathbf{x}^*". The placeholders survive
+    // both passes untouched, so math is restored at the very end instead.
+    struct MathReplacement {
+        qsizetype position;
+        qsizetype length;
+        QString placeholder;
+        QString html;
+    };
+    QList<MathReplacement> maths;
+    int mathCounter = 0;
+
+    // Display math: $$...$$, \[...\], and the numbered display environments.
+    // Inline math: $...$, \(...\).
+    static const QRegularExpression displayMathRegex(
+        QStringLiteral("\\$\\$([\\s\\S]*?)\\$\\$")
+        + QStringLiteral("|\\\\\\[([\\s\\S]*?)\\\\\\]")
+        + QStringLiteral("|\\\\begin\\{(equation|align|gather|eqnarray|displaymath)\\*?\\}"
+                         "([\\s\\S]*?)"
+                         "\\\\end\\{(?:equation|align|gather|eqnarray|displaymath)\\*?\\}"));
+
+    struct MathHit {
+        qsizetype position;
+        qsizetype length;
+        QString latex;
+        bool display;
+    };
+    QList<MathHit> hits;
+
+    QRegularExpressionMatch mathMatch;
+    int mathOffset = 0;
+    while ((mathMatch = displayMathRegex.match(result, mathOffset)).hasMatch()) {
+        const QString latex = mathMatch.captured(1).isEmpty()
+                ? (mathMatch.captured(2).isEmpty() ? mathMatch.captured(4)
+                                                   : mathMatch.captured(2))
+                : mathMatch.captured(1);
+        hits.append({mathMatch.capturedStart(), mathMatch.capturedLength(), latex, true});
+        mathOffset = mathMatch.capturedEnd();
+    }
+
+    // Inline math runs only over the text that display math did not claim.
+    // Walking the gaps keeps "$$a$$ ... $b$" from being mis-paired by a single
+    // greedy-in-the-wrong-way pattern.
+    static const QRegularExpression inlineMathRegex(
+        QStringLiteral("\\$([^$\\n]+?)\\$")
+        + QStringLiteral("|\\\\\\(([\\s\\S]*?)\\\\\\)"));
+    {
+        qsizetype gapStart = 0;
+        QList<QPair<qsizetype, qsizetype>> gaps;
+        for (const MathHit &hit : hits) {
+            gaps.append({gapStart, hit.position - gapStart});
+            gapStart = hit.position + hit.length;
+        }
+        gaps.append({gapStart, static_cast<qsizetype>(result.size()) - gapStart});
+
+        for (const auto &gap : gaps) {
+            if (gap.second <= 0) {
+                continue;
+            }
+            const QString chunk = result.mid(gap.first, gap.second);
+            int offset = 0;
+            QRegularExpressionMatch inlineMatch;
+            while ((inlineMatch = inlineMathRegex.match(chunk, offset)).hasMatch()) {
+                const bool dollarForm = !inlineMatch.captured(0).startsWith(QLatin1Char('\\'));
+                const QString latex = inlineMatch.captured(1).isEmpty()
+                        ? inlineMatch.captured(2)
+                        : inlineMatch.captured(1);
+                // A bare "$5$" is a price or an amount, not an equation.
+                static const QRegularExpression bareNumber(
+                    QStringLiteral("^[\\s\\d.,]+$"));
+                // Pandoc's delimiter rule: no space just inside the dollar
+                // signs. Without it "$100 and $200" would be read as one
+                // equation running from the first "$" to the second.
+                const bool paddingPolicy = !dollarForm
+                        || (!latex.startsWith(QLatin1Char(' '))
+                            && !latex.endsWith(QLatin1Char(' ')));
+                if (paddingPolicy && !bareNumber.match(latex.trimmed()).hasMatch()) {
+                    hits.append({gap.first + inlineMatch.capturedStart(),
+                                 inlineMatch.capturedLength(), latex, false});
+                }
+                offset = inlineMatch.capturedEnd();
+            }
+        }
+    }
+
+    // Right-to-left, so earlier offsets stay valid.
+    std::sort(hits.begin(), hits.end(), [](const MathHit &a, const MathHit &b) {
+        return a.position > b.position;
+    });
+    for (const MathHit &hit : hits) {
+        const QString html = LatexRenderer::toHtml(hit.latex, hit.display);
+        if (html.isEmpty()) {
+            continue;
+        }
+        const QString placeholder = QString("\x01MATH_%1\x01").arg(++mathCounter);
+        maths.append({hit.position, hit.length, placeholder, html});
+        result.replace(hit.position, hit.length, placeholder);
+    }
+
     result = escapeHtmlStatic(result);
     
     // Headers before code block restoration to avoid matching # inside code blocks
@@ -186,7 +297,13 @@ QString ThreadView::parseMarkdownStatic(const QString &text, QMap<QString, QStri
                    "<a href=\"\\2\">\\1</a>");
     
     result.replace("\n", "<br>");
-    
+
+    // Step 6: restore the math that Step 2 lifted out, at the very end so the
+    // emphasis and link rules above cannot touch the generated tags.
+    for (const auto &math : maths) {
+        result.replace(escapeHtmlStatic(math.placeholder), math.html);
+    }
+
     return result;
 }
 

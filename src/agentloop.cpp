@@ -256,6 +256,20 @@ void AgentLoop::executeTurn(const QString &threadId, const QString &model)
     m_isRunning = true;
     runningChanged(true);
     m_currentThreadId = threadId;
+
+    // Publish the papers selected for this conversation before the first tool
+    // can run. Tools read this from their own worker thread, so it has to happen
+    // here rather than lazily inside a tool call.
+    if (m_literatureScope) {
+        QList<qint64> documentIds;
+        {
+            QMutexLocker locker(&m_threadsMutex);
+            if (m_threads.contains(threadId)) {
+                documentIds = m_threads[threadId].literature.documentIds();
+            }
+        }
+        m_literatureScope->setSelectedDocumentIds(documentIds);
+    }
     {
         QMutexLocker locker(&m_iterationMutex);
         m_currentIteration = 0;
@@ -432,6 +446,34 @@ void AgentLoop::abort()
     }
 }
 
+void AgentLoop::setLiteratureSelection(const QString &threadId, const LiteratureSelection &selection)
+{
+    if (threadId.isEmpty()) {
+        return;
+    }
+
+    ConversationThread threadCopy;
+    {
+        QMutexLocker locker(&m_threadsMutex);
+        if (!m_threads.contains(threadId)) {
+            m_threads[threadId] = buildThread(threadId);
+        }
+
+        ConversationThread &thread = m_threads[threadId];
+        thread.literature = selection;
+        thread.updatedAt = QDateTime::currentDateTime();
+        threadCopy = thread;
+    }
+
+    // Persist outside the lock: the storage backend writes JSON and must not run
+    // while the tool worker thread holds a reference into m_threads.
+    if (m_threadStorage) {
+        m_threadStorage->saveLiteratureSelection(threadCopy.id, threadCopy.literature);
+    }
+
+    emit threadUpdated(threadId);
+}
+
 void AgentLoop::saveAllThreads()
 {
     if (m_threadStorage) {
@@ -523,6 +565,14 @@ void AgentLoop::buildRequest(const QString &threadId)
             appendSystemContext(QStringLiteral("# Current Editor Context:"), contextChunk);
         }
     }
+
+    // Declare the papers the user selected in the literature popup. This is a
+    // scope declaration, not the paper text: the ids are what a later tool call
+    // addresses, and the text itself stays in the store to be queried on demand.
+    // Rebuilt for every request, so re-opening the popup mid-conversation takes
+    // effect on the next turn without rewriting the stored thread.
+    appendSystemContext(QStringLiteral("# Selected Literature:"),
+                        thread.literature.toSystemPromptChunk());
 
     // Inject the tool-call budget so the model can gauge how much room it has
     // left. This is rebuilt on every LLM round-trip, so the numbers stay fresh

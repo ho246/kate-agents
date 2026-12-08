@@ -197,16 +197,21 @@ private slots:
     void testAcceptEmitsSelectionAndCloses()
     {
         LiteraturePopup popup;
+        QListWidget *list = listWidget(popup);
+        QVERIFY(list);
+        // setEntries() creates id-less rows, which the agent cannot address, so
+        // this case can only assert the dialog's own contract: the signal fires
+        // once, nothing is reported as selected, and the dialog closes.
         popup.setEntries(QStringList{QStringLiteral("test 1"), QStringLiteral("test 2"),
                                      QStringLiteral("test 3"), QStringLiteral("test 4"),
                                      QStringLiteral("test 5")});
-        QListWidget *list = listWidget(popup);
-        QVERIFY(list);
 
         list->item(1)->setSelected(true);
         list->item(3)->setSelected(true);
+        QCOMPARE(popup.selectedEntries(),
+                 QStringList({QStringLiteral("test 2"), QStringLiteral("test 4")}));
 
-        QSignalSpy spy(&popup, &LiteraturePopup::entriesAccepted);
+        QSignalSpy spy(&popup, &LiteraturePopup::literatureAccepted);
         popup.show();
 
         QPushButton *accept = button(popup, QStringLiteral("Accept"));
@@ -215,10 +220,107 @@ private slots:
         accept->click();
 
         QCOMPARE(spy.count(), 1);
-        QCOMPARE(spy.at(0).at(0).toStringList(),
-                 QStringList({QStringLiteral("test 2"), QStringLiteral("test 4")}));
+
+        // Placeholder rows carry no document id, so nothing addressable is
+        // reported. A row without an id must never reach the agent: it would
+        // look like a citable paper that no tool can resolve.
+        const auto accepted = spy.at(0).at(0).value<QList<LiteratureSelectionEntry>>();
+        QVERIFY(accepted.isEmpty());
+
         QVERIFY(!popup.isVisible());
         QCOMPARE(popup.result(), int(QDialog::Accepted));
+    }
+
+    /**
+     * With a store behind it, the accepted entries must carry the document ids:
+     * they are the identity a later tool call addresses, and the titles alone
+     * cannot be resolved back to a row.
+     */
+    void testAcceptCarriesDocumentIds()
+    {
+        LiteratureStore store;
+        QVERIFY(store.open(QStringLiteral(":memory:")));
+        addDocument(store, QStringLiteral("h1"), QStringLiteral("First Paper"), 2020);
+        addDocument(store, QStringLiteral("h2"), QStringLiteral("Second Paper"), 2021);
+
+        LiteraturePopup popup(nullptr, &store);
+        QListWidget *list = listWidget(popup);
+        QVERIFY(list);
+        QCOMPARE(list->count(), 2);
+
+        // The list is newest first, so pick by text rather than by row.
+        int secondRow = -1;
+        for (int i = 0; i < list->count(); ++i) {
+            if (list->item(i)->text().startsWith(QStringLiteral("Second Paper"))) {
+                secondRow = i;
+            }
+        }
+        QVERIFY(secondRow >= 0);
+        list->item(secondRow)->setSelected(true);
+
+        QSignalSpy spy(&popup, &LiteraturePopup::literatureAccepted);
+        popup.show();
+        button(popup, QStringLiteral("Accept"))->click();
+
+        QCOMPARE(spy.count(), 1);
+        const auto accepted = spy.at(0).at(0).value<QList<LiteratureSelectionEntry>>();
+        QCOMPARE(accepted.size(), 1);
+
+        const qint64 expectedId = list->item(secondRow)->data(Qt::UserRole + 1).toLongLong();
+        QCOMPARE(accepted.at(0).documentId, expectedId);
+        QVERIFY(accepted.at(0).documentId > 0);
+        QCOMPARE(accepted.at(0).title, QStringLiteral("Second Paper"));
+        QCOMPARE(accepted.at(0).year, 2021);
+        QCOMPARE(accepted.at(0).itemCount, 1);
+    }
+
+    /**
+     * Reopening the popup for a thread that already has a scope must show that
+     * scope, otherwise confirming again would silently replace the selection.
+     */
+    void testPreselectionIsRestored()
+    {
+        LiteratureStore store;
+        QVERIFY(store.open(QStringLiteral(":memory:")));
+        addDocument(store, QStringLiteral("a"), QStringLiteral("Alpha"), 2001);
+        addDocument(store, QStringLiteral("b"), QStringLiteral("Beta"), 2002);
+        addDocument(store, QStringLiteral("c"), QStringLiteral("Gamma"), 2003);
+
+        LiteraturePopup popup(nullptr, &store);
+        QListWidget *list = listWidget(popup);
+        QVERIFY(list);
+
+        // The list is newest first, so pick by text rather than by row.
+        qint64 betaId = 0;
+        for (int i = 0; i < list->count(); ++i) {
+            if (list->item(i)->text().startsWith(QStringLiteral("Beta"))) {
+                betaId = list->item(i)->data(Qt::UserRole + 1).toLongLong();
+            }
+        }
+        QVERIFY(betaId > 0);
+
+        popup.setSelectedDocumentIds({betaId});
+        QCOMPARE(popup.selectedDocumentIds(), QList<qint64>{betaId});
+
+        QPushButton *accept = button(popup, QStringLiteral("Accept"));
+        QVERIFY(accept);
+        QVERIFY(accept->isEnabled());
+    }
+
+    /** Ids that are not in the library must be ignored, not crash or select nothing else. */
+    void testPreselectionIgnoresUnknownIds()
+    {
+        LiteratureStore store;
+        QVERIFY(store.open(QStringLiteral(":memory:")));
+        addDocument(store, QStringLiteral("a"), QStringLiteral("Alpha"), 2001);
+
+        LiteraturePopup popup(nullptr, &store);
+        popup.setSelectedDocumentIds({9999});
+
+        QVERIFY(popup.selectedDocumentIds().isEmpty());
+        QPushButton *accept = button(popup, QStringLiteral("Accept"));
+        QVERIFY(accept);
+        QVERIFY(!accept->isEnabled());
     }
 
     void testAcceptDisabledWithoutSelection()
@@ -252,7 +354,7 @@ private slots:
     void testCancelClosesWithoutEmitting()
     {
         LiteraturePopup popup;
-        QSignalSpy spy(&popup, &LiteraturePopup::entriesAccepted);
+        QSignalSpy spy(&popup, &LiteraturePopup::literatureAccepted);
         popup.show();
 
         QPushButton *cancel = button(popup, QStringLiteral("Cancel"));
@@ -267,7 +369,7 @@ private slots:
     void testUploadFilesDoesNothing()
     {
         LiteraturePopup popup;
-        QSignalSpy spy(&popup, &LiteraturePopup::entriesAccepted);
+        QSignalSpy spy(&popup, &LiteraturePopup::literatureAccepted);
         popup.show();
 
         QPushButton *upload = button(popup, QStringLiteral("Upload Files"));
