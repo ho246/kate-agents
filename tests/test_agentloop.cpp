@@ -65,6 +65,14 @@ public:
     void abort() override { m_abortCalled = true; }
 };
 
+// Provider whose model list is empty, to exercise the silent early-return
+// path of generateTitleFromMessages().
+class NoModelsProvider : public MockLLMProvider
+{
+public:
+    QStringList availableModels() override { return {}; }
+};
+
 class TestAgentLoop : public QObject
 {
     Q_OBJECT
@@ -629,6 +637,53 @@ private slots:
         loop.setMaxIterations(12);
         QCOMPARE(loop.maxIterations(), 12);
         QCOMPARE(loop.currentIteration(), 0);
+    }
+
+    // Regression: when title generation cannot run (no model configured), it
+    // must still emit titleGenerationFailed so the panel clears its pending
+    // flag and retries on the next completed turn. A silent return would leave
+    // the tab stuck on "Chat N" for the whole session.
+    void testGenerateTitleEmitsFailureWhenNoModel()
+    {
+        NoModelsProvider provider;
+        ToolRegistry registry;
+        AgentLoop loop(&provider, &registry);
+
+        const QString threadId = QStringLiteral("title-fail-%1").arg(QDateTime::currentMSecsSinceEpoch());
+        loop.addUserMessage(threadId, "Hello agent");
+
+        QSignalSpy failSpy(&loop, &AgentLoop::titleGenerationFailed);
+        QSignalSpy doneSpy(&loop, &AgentLoop::titleGenerated);
+
+        loop.generateTitleFromMessages(threadId);
+
+        QCOMPARE(failSpy.count(), 1);
+        QCOMPARE(failSpy.at(0).at(0).toString(), threadId);
+        QCOMPARE(doneSpy.count(), 0);
+        QVERIFY(provider.capturedRequests.empty());
+    }
+
+    // The happy path: with a model available, generateTitleFromMessages()
+    // sends a request and emits titleGenerated with the returned title.
+    void testGenerateTitleEmitsSuccess()
+    {
+        MockLLMProvider provider;
+        ToolRegistry registry;
+        AgentLoop loop(&provider, &registry);
+
+        const QString threadId = QStringLiteral("title-ok-%1").arg(QDateTime::currentMSecsSinceEpoch());
+        loop.addUserMessage(threadId, "Hello agent");
+
+        QSignalSpy failSpy(&loop, &AgentLoop::titleGenerationFailed);
+        QSignalSpy doneSpy(&loop, &AgentLoop::titleGenerated);
+
+        loop.generateTitleFromMessages(threadId);
+
+        QCOMPARE(doneSpy.count(), 1);
+        QCOMPARE(doneSpy.at(0).at(0).toString(), threadId);
+        QCOMPARE(doneSpy.at(0).at(1).toString(), QStringLiteral("mock"));
+        QCOMPARE(failSpy.count(), 0);
+        QVERIFY(!provider.capturedRequests.empty());
     }
 };
 

@@ -94,6 +94,7 @@ public:
         void runningChanged(bool running);
         void threadUpdated(const QString &threadId);
         void titleGenerated(const QString &threadId, const QString &title);
+        void titleGenerationFailed(const QString &threadId);  // Fix bug #1: signal when title generation fails
 
 private:
     void buildRequest(const QString &threadId);

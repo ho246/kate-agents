@@ -668,19 +668,48 @@ QString AgentLoop::generateTitle(const QString &firstMessage)
 }
 void AgentLoop::generateTitleFromMessages(const QString &threadId)
 {
-    QMutexLocker locker(&m_threadsMutex);
-    if (!m_provider || !m_threads.contains(threadId)) {
-        return;
+    // Every failure path below must emit titleGenerationFailed. The panel
+    // inserts the thread into m_pendingTitleTabs before calling us and only
+    // that signal (or titleGenerated) clears it. A silent return would leave
+    // the flag set forever, so the tab title would stay on the default
+    // "Chat N" for the whole session.
+    QString model;
+    std::vector<LLMMessage> conversationMessages;
+    bool canGenerate = false;
+
+    {
+        QMutexLocker locker(&m_threadsMutex);
+        if (m_threads.contains(threadId)) {
+            model = m_threads[threadId].currentModel;
+            if (model.isEmpty()) {
+                // Fall back to the first configured model, as executeTurn does.
+                const QStringList models = m_provider ? m_provider->availableModels() : QStringList();
+                if (!models.isEmpty()) {
+                    model = models.first();
+                }
+            }
+            if (!model.isEmpty()) {
+                canGenerate = true;
+                const ConversationThread &thread = m_threads[threadId];
+                for (const auto &msg : thread.messages) {
+                    // Only user and assistant turns: tool results are meaningless
+                    // without the tool_calls block that produced them, and including
+                    // the bare role would make this request invalid too.
+                    if (msg.role == "user" || msg.role == "assistant") {
+                        LLMMessage copy;
+                        copy.role = msg.role;
+                        copy.content = msg.content;
+                        conversationMessages.push_back(copy);
+                    }
+                }
+            }
+        }
     }
 
-    QString model = m_threads[threadId].currentModel;
-    if (model.isEmpty()) {
-        QStringList models = m_provider->availableModels();
-        if (!models.isEmpty()) {
-            model = models.first();
-        } else {
-            return;
-        }
+    if (!canGenerate || !m_provider) {
+        // Clear the pending flag so the next completed turn retries.
+        emit titleGenerationFailed(threadId);
+        return;
     }
 
     // Build a minimal request: system instruction + conversation messages (no system prompts)
@@ -689,18 +718,8 @@ void AgentLoop::generateTitleFromMessages(const QString &threadId)
     sysMsg.role = "system";
     sysMsg.content = i18n("Generate a concise title (max 20 characters) for this conversation. Return ONLY the title text, no quotes, no punctuation, no explanation.");
     messages.push_back(sysMsg);
-
-    const ConversationThread &thread = m_threads[threadId];
-    for (const auto &msg : thread.messages) {
-        // Only user and assistant turns: tool results are meaningless without
-        // the tool_calls block that produced them, and including the bare role
-        // would make this request invalid too.
-        if (msg.role == "user" || msg.role == "assistant") {
-            LLMMessage copy;
-            copy.role = msg.role;
-            copy.content = msg.content;
-            messages.push_back(copy);
-        }
+    for (LLMMessage &msg : conversationMessages) {
+        messages.push_back(std::move(msg));
     }
 
     std::vector<ToolDefinition> noTools;
@@ -723,10 +742,21 @@ void AgentLoop::generateTitleFromMessages(const QString &threadId)
                 }
                 if (!title.isEmpty()) {
                     emit safeThis->titleGenerated(threadId, title);
+                } else {
+                    // Fix bug #1: emit failure signal for empty titles to clear pending flag
+                    emit safeThis->titleGenerationFailed(threadId);
                 }
+            } else if (safeThis) {
+                // Fix bug #1: emit failure signal when response is empty or safeThis is null
+                emit safeThis->titleGenerationFailed(threadId);
             }
         },
-        [](const QString &) {}  // onError - silently ignore, tab keeps default title
+        [safeThis, threadId](const QString &) {  // onError - emit failure signal
+            // Fix bug #1: emit failure signal on error to clear pending flag
+            if (safeThis) {
+                emit safeThis->titleGenerationFailed(threadId);
+            }
+        }
     );
 }
 

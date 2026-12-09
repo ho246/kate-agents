@@ -51,6 +51,18 @@ public:
     int fileCount() const;
     bool isIndexing() const { return m_isIndexing.load(); }
 
+    // True when the loaded cache no longer matches the files on disk (any
+    // indexed file changed size/mtime, or a file disappeared). The cache alone
+    // says nothing about freshness: a loaded cache makes hasUsableIndex() true
+    // even though the working tree moved on, so callers use this to decide
+    // whether a (re)scan is needed before answering from the cache.
+    bool needsRescan() const;
+
+    // Forget the recorded metadata for one file so the next scan re-indexes it
+    // even if its mtime/size would otherwise look unchanged. Used after a save
+    // event so session edits are picked up quickly.
+    void markDirty(const QString &filePath);
+
     // True once a full scan completed (or a cache was loaded), even if the
     // project turned out to contain zero indexable symbols. Callers must use
     // this - not symbolCount() - to decide between "not ready yet" and

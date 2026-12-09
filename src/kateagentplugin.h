@@ -23,6 +23,7 @@ class CustomToolManager;
 class AuditLogger;
 class ProjectSandbox;
 class LiteratureScope;
+class QTimer;
 
 class KateAgentPlugin : public KTextEditor::Plugin
 {
@@ -54,6 +55,11 @@ public slots:
 
 private:
     void refreshProjectPath(KTextEditor::MainWindow *mainWindow);
+    // Marks the just-saved document's file dirty and (debounced) starts a
+    // background rescan so the index tracks edits made during the session
+    // instead of only at project open / first search.
+    void onDocumentSaved(KTextEditor::Document *document);
+    void scheduleRescan();
 
     LLMProvider *m_provider = nullptr;
     ToolRegistry *m_registry = nullptr;
@@ -69,6 +75,9 @@ private:
     AuditLogger *m_auditLogger = nullptr;
     ContextMenuHandler *m_contextMenuHandler = nullptr;
     ProjectSandbox *m_sandbox = nullptr;
+    // Debounces the rescan triggered by document saves: several saves in a row
+    // (e.g. a multi-file commit) should produce one scan, not one per file.
+    QTimer *m_rescanTimer = nullptr;
     QSet<KTextEditor::View*> m_installedViews;
 
     friend class AgentConfigPage;

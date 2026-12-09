@@ -15,7 +15,6 @@
 #include "tools/terminaltool.h"
 #include "tools/websearchtool.h"
 #include "tools/urlfetchtool.h"
-#include "tools/diagnosticstool.h"
 #include "tools/findpathtool.h"
 #include "tools/listdirectorytool.h"
 #include "tools/createdirectorytool.h"
@@ -190,6 +189,14 @@ KateAgentPlugin::KateAgentPlugin(QObject *parent, const QVariantList &) : KTextE
     m_agentLoop = new AgentLoop(m_provider, m_registry, this);
     m_permissions = new PermissionManager(this);
     m_codebaseIndexer = new CodebaseIndexer(this);
+    m_rescanTimer = new QTimer(this);
+    m_rescanTimer->setSingleShot(true);
+    m_rescanTimer->setInterval(1500); // debounce burst saves into one scan
+    connect(m_rescanTimer, &QTimer::timeout, this, [this]() {
+        if (m_codebaseIndexer) {
+            m_codebaseIndexer->startIndexing();
+        }
+    });
     m_customToolManager = new CustomToolManager(this);
     m_auditLogger = new AuditLogger(this);
 
@@ -225,7 +232,6 @@ KateAgentPlugin::KateAgentPlugin(QObject *parent, const QVariantList &) : KTextE
     m_registry->registerTool(new TerminalTool(this, m_sandbox));
     m_registry->registerTool(new WebSearchTool(this));
     m_registry->registerTool(new URLFetchTool(this));
-    m_registry->registerTool(new DiagnosticsTool(this));
     m_registry->registerTool(new FindPathTool(this, m_sandbox));
     m_registry->registerTool(new ListDirectoryTool(this));
     m_registry->registerTool(new CreateDirectoryTool(this));
@@ -290,6 +296,19 @@ QObject *KateAgentPlugin::createView(KTextEditor::MainWindow *mw)
         m_installedViews.insert(view);
         m_contextMenuHandler->installContextMenu(view);
 
+        // Track saves so the codebase index follows edits made during the
+        // session instead of only refreshing on project open / first search.
+        // KTextEditor::Document emits documentUrlChanged on save; connect to
+        // that (fires once per save with the persisted URL).
+        if (view->document()) {
+            connect(view->document(), &KTextEditor::Document::documentUrlChanged,
+                    this, [this](KTextEditor::Document *document) {
+                if (document && document->url().isLocalFile()) {
+                    onDocumentSaved(document);
+                }
+            });
+        }
+
         // Clean up when view is destroyed
         connect(view, &QObject::destroyed, this, [this, view]() {
             m_installedViews.remove(view);
@@ -339,6 +358,38 @@ void KateAgentPlugin::refreshProjectPath(KTextEditor::MainWindow *mainWindow)
     const QString path = resolveKateProjectPath(mainWindow);
     if (!path.isEmpty() && path != m_codebaseIndexer->projectPath()) {
         m_codebaseIndexer->setProjectPath(path);
+        // Kick off a background scan right away instead of waiting for the
+        // first codebase_search call: the scan re-checks every file's mtime
+        // against the cache and only re-parses what changed, so this is cheap
+        // when the cache is fresh and fixes staleness when it is not.
+        m_codebaseIndexer->startIndexing();
+    }
+}
+
+void KateAgentPlugin::onDocumentSaved(KTextEditor::Document *document)
+{
+    if (!m_codebaseIndexer || !document) {
+        return;
+    }
+    const QUrl url = document->url();
+    if (!url.isLocalFile()) {
+        return;
+    }
+    const QString filePath = url.toLocalFile();
+    // Only files the indexer would index matter; markDirty() is a cheap no-op
+    // for everything else (the meta map simply has no entry). Dropping the
+    // cached meta entry makes the next scan's mtime comparison treat the file
+    // as changed even when the size/mtime would otherwise look unchanged.
+    m_codebaseIndexer->markDirty(filePath);
+    scheduleRescan();
+}
+
+void KateAgentPlugin::scheduleRescan()
+{
+    if (m_codebaseIndexer && !m_codebaseIndexer->isIndexing() && m_rescanTimer) {
+        // Debounced: repeated saves restart the timer, so a burst produces one
+        // scan after quiescence rather than a scan per saved file.
+        m_rescanTimer->start();
     }
 }
 #include "kateagentplugin.moc"

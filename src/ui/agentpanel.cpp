@@ -147,6 +147,7 @@ void AgentPanel::connectSignals()
         connect(m_agent, &AgentLoop::runningChanged, this, &AgentPanel::onRunningChanged);
     connect(m_agent, &AgentLoop::threadUpdated, this, &AgentPanel::onThreadUpdated);
     connect(m_agent, &AgentLoop::titleGenerated, this, &AgentPanel::onTitleGenerated);
+    connect(m_agent, &AgentLoop::titleGenerationFailed, this, &AgentPanel::onTitleGenerationFailed);  // Fix bug #1
     } else {
         // AgentPanel: m_agent is NULL - cannot connect AgentLoop signals
     }
@@ -259,6 +260,7 @@ void AgentPanel::renameChatTab(int index)
         updateTabTitle(index, newTitle.trimmed());
         
         // Update the thread title in storage
+        cacheTabs();  // Fix bug #3: update hash after manual rename
         m_hasUnsavedChanges = true;
         saveCurrentThread();
     }
@@ -349,6 +351,55 @@ void AgentPanel::loadExistingThreads()
 QString AgentPanel::generateChatTitle(int chatNumber)
 {
     return QString("Chat %1").arg(chatNumber);
+}
+
+QString AgentPanel::fallbackTitleForThread(const QString &threadId) const
+{
+    QString firstUserMessage;
+    if (m_agent && !threadId.isEmpty()) {
+        const auto threads = m_agent->getThreads();
+        if (threads.contains(threadId)) {
+            for (const auto &msg : threads[threadId].messages) {
+                if (msg.role == QLatin1String("user")) {
+                    firstUserMessage = msg.content;
+                    break;
+                }
+            }
+        }
+    }
+    if (!firstUserMessage.trimmed().isEmpty()) {
+        // Keep the same truncation style as AgentLoop::generateTitle().
+        if (firstUserMessage.length() > 50) {
+            return firstUserMessage.left(47) + QStringLiteral("...");
+        }
+        return firstUserMessage;
+    }
+    return QString();
+}
+
+void AgentPanel::applyThreadTitle(const QString &threadId, const QString &title)
+{
+    if (threadId.isEmpty() || title.trimmed().isEmpty()) {
+        return;
+    }
+
+    // Update the tab text.
+    int index = m_tabHash.value(threadId, -1);
+    if (index >= 0) {
+        updateTabTitle(index, title);
+        cacheTabs();  // Update hash after setting new title
+    }
+
+    // Persist the title on the thread without going through setCurrentThread()'s
+    // re-render path: a title change does not alter any message, so re-rendering
+    // the whole conversation here would be pure waste.
+    if (m_agent) {
+        auto threads = m_agent->getThreads();
+        if (threads.contains(threadId) && threads[threadId].title != title) {
+            threads[threadId].title = title;
+            m_agent->setCurrentThread(threads[threadId]);
+        }
+    }
 }
 
 void AgentPanel::onNewChat()
@@ -705,12 +756,19 @@ void AgentPanel::onToolCallCompleted(const QString &toolName, const QJsonObject 
     }
 }
 
-void AgentPanel::onTurnCompleted()
+void AgentPanel::onTurnCompleted(const QString &threadId)
 {
-    if (m_activeThreadId.isEmpty()) {
+    if (threadId.isEmpty() && m_activeThreadId.isEmpty()) {
         return;
     }
-    
+
+    // The turn that finished may not be the tab the user is looking at: if a
+    // tab switch happened while the agent was running, m_currentThreadId points
+    // at the newly selected tab and generating a title for it would race with a
+    // still-pending run on the old one. Trust the thread id emitted by the
+    // agent loop (turnCompleted's payload) instead.
+    const QString finishedThreadId = !threadId.isEmpty() ? threadId : m_activeThreadId;
+
     QString thinking;
     QString content;
 
@@ -718,8 +776,8 @@ void AgentPanel::onTurnCompleted()
         // Take a copy: getThreads() exposes the live store, which the tool worker
         // thread and the provider callbacks append to while we are on the GUI thread.
         auto threads = m_agent->getThreads();
-        if (threads.contains(m_activeThreadId)) {
-            const auto &messages = threads[m_activeThreadId].messages;
+        if (threads.contains(finishedThreadId)) {
+            const auto &messages = threads[finishedThreadId].messages;
             if (!messages.isEmpty()) {
                 const auto &lastMsg = messages.last();
                 thinking = lastMsg.thinking;
@@ -728,7 +786,7 @@ void AgentPanel::onTurnCompleted()
         }
     }
     
-    int index = m_tabHash.value(m_activeThreadId, -1);
+    int index = m_tabHash.value(finishedThreadId, -1);
     if (index >= 0) {
         ThreadView *threadView = qobject_cast<ThreadView*>(m_tabs->widget(index));
         if (threadView) {
@@ -738,13 +796,22 @@ void AgentPanel::onTurnCompleted()
     
     saveCurrentThread();
     
-    // Trigger async LLM title generation if tab still has default title
-    int currentIdx = m_tabs->currentIndex();
-    if (m_agent && currentIdx >= 0) {
-        QString currentTitle = m_tabs->tabText(currentIdx);
-        if (currentTitle.startsWith("Chat ") && !m_pendingTitleTabs.contains(m_currentThreadId)) {
-            m_pendingTitleTabs.insert(m_currentThreadId);
-            m_agent->generateTitleFromMessages(m_currentThreadId);
+    // Trigger async LLM title generation if tab still has default title.
+    // Only go through the LLM when we have a deterministic fallback ready, so a
+    // failed title request can never leave the tab stuck on "Chat N".
+    const int titleIndex = m_tabHash.value(finishedThreadId, -1);
+    if (m_agent && titleIndex >= 0) {
+        const QString title = m_tabs->tabText(titleIndex);
+        if (title.startsWith("Chat ") && !m_pendingTitleTabs.contains(finishedThreadId)) {
+            const QString fallbackTitle = fallbackTitleForThread(finishedThreadId);
+            if (!fallbackTitle.isEmpty()) {
+                m_pendingTitleTabs.insert(finishedThreadId);
+                m_agent->generateTitleFromMessages(finishedThreadId);
+            } else {
+                // Defensive: no user message to derive a title from. Apply the
+                // fallback directly so the tab never stays on the default.
+                applyThreadTitle(finishedThreadId, fallbackTitle);
+            }
         }
     }
     if (m_inputBar && (!m_agent || !m_agent->isRunning())) {
@@ -756,9 +823,16 @@ void AgentPanel::onTitleGenerated(const QString &threadId, const QString &title)
 {
     m_pendingTitleTabs.remove(threadId);
 
+    // Fix bug #1: If title is empty, still clear the pending flag to allow retry
+    if (title.isEmpty()) {
+        return;
+    }
+
     int index = m_tabHash.value(threadId, -1);
     if (index >= 0) {
+        // Fix bug #3: update hash after tab title change
         updateTabTitle(index, title);
+        cacheTabs();  // Update hash after setting new title
     }
 
     // Persist the title without going through setCurrentThread(): that slot emits
@@ -771,6 +845,13 @@ void AgentPanel::onTitleGenerated(const QString &threadId, const QString &title)
             m_agent->setCurrentThread(threads[threadId]);
         }
     }
+}
+
+void AgentPanel::onTitleGenerationFailed(const QString &threadId)
+{
+    // Fix bug #1: clear the pending title flag when title generation fails
+    // This allows retry on subsequent turns if the LLM fails
+    m_pendingTitleTabs.remove(threadId);
 }
 
 void AgentPanel::onError(const QString &error)

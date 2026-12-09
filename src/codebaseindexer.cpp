@@ -132,6 +132,77 @@ int CodebaseIndexer::fileCount() const
     return m_files.size();
 }
 
+bool CodebaseIndexer::needsRescan() const
+{
+    QMutexLocker locker(&m_mutex);
+    if (m_projectPath.isEmpty() || m_fileMeta.isEmpty()) {
+        return !m_symbols.isEmpty() || !m_files.isEmpty();
+    }
+
+    // The scan's freshness model is per-file mtime+size. Reuse the exact same
+    // comparison as startIndexing() (changed size or mtime => file is dirty),
+    // and also treat deleted files as needing a rescan. Clock granularity on
+    // some filesystems can give equal mtimes for edits within the same tick,
+    // so a size change is the stronger signal; the scan itself is incremental
+    // and cheap, so erring on the side of "rescan" is safe.
+    const QStringList extensions = supportedExtensions();
+    const QStringList ignored = skippedDirectories();
+    QSet<QString> allowedSuffixes;
+    allowedSuffixes.reserve(extensions.size());
+    for (const QString &pattern : extensions) {
+        allowedSuffixes.insert(pattern.mid(2).toLower());
+    }
+
+    QStringList dirQueue;
+    dirQueue.append(m_projectPath);
+    while (!dirQueue.isEmpty()) {
+        const QString currentDirPath = dirQueue.takeFirst();
+        QDir currentDir(currentDirPath);
+        const QFileInfoList entries = currentDir.entryInfoList(
+            QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+        for (const QFileInfo &entry : entries) {
+            if (entry.isDir()) {
+                if (!ignored.contains(entry.fileName(), Qt::CaseInsensitive)) {
+                    dirQueue.append(entry.absoluteFilePath());
+                }
+                continue;
+            }
+            if (!entry.isFile() || entry.size() > kMaxFileSizeBytes) {
+                continue;
+            }
+            const QString suffix = entry.suffix().toLower();
+            if (suffix.isEmpty() || !allowedSuffixes.contains(suffix)) {
+                continue;
+            }
+            const QString absPath = entry.absoluteFilePath();
+            const auto it = m_fileMeta.constFind(absPath);
+            if (it == m_fileMeta.constEnd()) {
+                return true; // New file
+            }
+            if (it.value().size != entry.size()
+                || it.value().lastModified != entry.lastModified()) {
+                return true; // Changed file
+            }
+        }
+    }
+
+    // Every discovered file matched the cache. A cached file that no longer
+    // exists on disk also requires a rescan.
+    for (auto it = m_fileMeta.constBegin(); it != m_fileMeta.constEnd(); ++it) {
+        if (!QFileInfo::exists(it.key())) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void CodebaseIndexer::markDirty(const QString &filePath)
+{
+    QMutexLocker locker(&m_mutex);
+    m_fileMeta.remove(filePath);
+}
+
 QString CodebaseIndexer::cacheFilePathForProject(const QString &projectPath) const
 {
     const QString cacheDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation)

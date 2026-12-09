@@ -113,7 +113,7 @@ private:
     int m_loadingDotCount;
     bool m_retryVisible;
     QString m_systemPrompt;
-    QStringList m_availableTools = {"edit_file", "write_file", "grep", "terminal", "web_search", "url_fetch", "diagnostics", "find_path", "list_directory", "create_directory"};
+    QStringList m_availableTools = {"edit_file", "write_file", "grep", "terminal", "web_search", "url_fetch", "find_path", "list_directory", "create_directory"};
 };
 
 #endif

@@ -22,10 +22,10 @@ An AI coding assistant for [Kate](https://kate-editor.org/) — chat with any Op
 - Configurable system prompt per profile
 - Keyboard shortcuts: `Enter` to send message, `Shift+Enter` for a new line
 
-### 🔧 Tool Execution (14 Tools)
+### 🔧 Tool Execution (13 Tools)
 The AI executes tools automatically based on your request.
 
-**Reading & searching** — no prompt for `grep` or `diagnostics`
+**Reading & searching** — no prompt for `grep`
 
  Tool  Description  Permission 
 -------------------------------
@@ -52,7 +52,6 @@ The AI executes tools automatically based on your request.
  **terminal**  Runs a shell command (blocked list below)  Yes 
  **web_search**  Web search, returns results with summaries  Yes 
  **url_fetch**  Fetches a webpage and returns its text  Yes 
- **diagnostics**  Code errors/warnings for a file or open documents  No 
 
 
 **Terminal security** — blocks destructive or side-effect commands: `rm`, `wget`, `curl`, `sh`, `bash`, `zsh`, `fish`, `cp`, `mv`, `chmod`, `chown`, `mkdir`, `ln`, `touch`, `python`, `perl`, `ruby`, `node`, `php`, `sudo`, `su`, `dd`, `mkfs`, `apt`, `yum`, `pacman`, `systemctl`, `shutdown`, `reboot` and more.

@@ -126,7 +126,10 @@ QJsonObject CodebaseSearchTool::execute(const QJsonObject &args)
     // we find" question. Keying off symbolCount()==0 meant a project with no
     // parsable symbols (docs, configs, or simply a parser that found nothing)
     // kicked off a brand new full scan on every single call and never answered.
-    if (!m_indexer->hasUsableIndex()) {
+    // A loaded cache alone also is not enough: it can be days old while the
+    // working tree changed, so a rescan is needed whenever the on-disk files no
+    // longer match what the cache recorded.
+    if (!m_indexer->hasUsableIndex() || m_indexer->needsRescan()) {
         // startIndexing() flips m_isIndexing via compare_exchange_strong before
         // it returns, so the branch above catches any concurrent retry.
         m_indexer->startIndexing();

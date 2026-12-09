@@ -110,7 +110,7 @@ private slots:
     void onSystemPromptChanged(const QString &prompt);
     void onToolCallStarted(const QString &toolName, const QJsonObject &args);
     void onToolCallCompleted(const QString &toolName, const QJsonObject &result);
-    void onTurnCompleted();
+    void onTurnCompleted(const QString &threadId);
     void onThreadUpdated(const QString &threadId);
     void onError(const QString &error);
     void onRunningChanged(bool running);
@@ -122,6 +122,7 @@ private slots:
     void updateModelFromSettings();
     void renameChatTab(int index);
     void onTitleGenerated(const QString &threadId, const QString &title);
+    void onTitleGenerationFailed(const QString &threadId);  // Fix bug #1: handle failed title generation
     void onThinkingChunk(const QString &chunk);
     void onLiteratureRequested();
     void onLiteratureAccepted(const QList<LiteratureSelectionEntry> &entries);
@@ -139,6 +140,11 @@ private:
     void loadExistingThreads();
     QString generateChatTitle(int chatNumber);
     void cacheTabs();
+    // Applies a generated title to the tab and persists it on the thread.
+    void applyThreadTitle(const QString &threadId, const QString &title);
+    // Deterministic title from the first user message (≤50 chars), used when the
+    // LLM title request fails so the tab never stays on the default "Chat N".
+    QString fallbackTitleForThread(const QString &threadId) const;
 
     // Pushes the literature scope of the given thread into the input bar chips
     // and into the agent. Called on tab switches and whenever the scope changes,

@@ -6,7 +6,10 @@
 namespace {
 int getDefaultTimeout(const QString &toolName) {
     if (toolName == "terminal") {
-        return 10;
+        // Must match the terminal tool's own default (see terminaltool.h):
+        // a shorter registry timeout used to cut commands off at 10s even
+        // when the agent requested a longer timeout_seconds.
+        return 60;
     }
     return 30;
 }
