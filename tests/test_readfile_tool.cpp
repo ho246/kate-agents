@@ -58,10 +58,12 @@ private slots:
         QVERIFY(props.contains("end_line"));
     }
 
-    void testReadFileToolRequiresPermission()
+    void testReadFileToolDoesNotRequirePermission()
     {
+        // Reading a sandboxed file is inert; prompting per file only causes
+        // click-through fatigue on the questions that do matter.
         ReadFileTool tool;
-        QVERIFY(tool.requiresPermission() == true);
+        QVERIFY(tool.requiresPermission() == false);
     }
 
     void testReadFileToolExecuteEmptyPath()

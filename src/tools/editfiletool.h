@@ -146,7 +146,10 @@ public:
             newContent.replace(idx, oldText.size(), newText);
         }
 
-        // Ensure UI dialog runs on the GUI thread if invoked from a worker thread
+        // Ensure UI dialog runs on the GUI thread. The tool declares
+        // requiresGuiThread(), so ToolRegistry calls execute() on the GUI
+        // thread and this takes the direct path; the marshalling below is only
+        // a defensive fallback for direct calls from elsewhere.
         int dialogResult = QDialog::Rejected;
         auto showDialog = [&]() {
             DiffPreviewDialog dlg(resolvedPath, content, newContent);
@@ -205,6 +208,13 @@ public:
     }
 
     bool requiresPermission() const override { return true; }
+
+    // Shows a modal DiffPreviewDialog, so it must run on the GUI thread.
+    // ToolRegistry executes GUI-thread tools synchronously instead of on a
+    // worker QThread, where the diff preview could deadlock against the
+    // registry's execution timeout (worker stuck in a BlockingQueuedConnection
+    // while the GUI thread waits on the worker).
+    bool requiresGuiThread() const override { return true; }
 };
 
 #endif

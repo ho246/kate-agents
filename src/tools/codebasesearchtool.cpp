@@ -195,4 +195,6 @@ QJsonObject CodebaseSearchTool::execute(const QJsonObject &args)
     return makeSuccess(result);
 }
 
-bool CodebaseSearchTool::requiresPermission() const {return true;}
+// Read-only lookup over the existing index: it cannot touch the filesystem or
+// reach the network beyond re-reading indexed sources.
+bool CodebaseSearchTool::requiresPermission() const { return false; }

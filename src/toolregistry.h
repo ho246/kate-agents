@@ -31,6 +31,20 @@ public:
     virtual QJsonObject execute(const QJsonObject &args) = 0;
     virtual bool requiresPermission() const { return false; }
 
+    /**
+     * Whether the tool must run on the GUI (application) thread.
+     *
+     * Tools that show a modal dialog (diff previews, confirmation boxes) must
+     * execute on the GUI thread. ToolRegistry honors this and runs them
+     * synchronously on the calling thread instead of on a worker QThread with a
+     * timeout. Spawning a worker for such a tool deadlocks: the worker blocks
+     * in a Qt::BlockingQueuedConnection waiting for the GUI thread to show the
+     * dialog, while the registry timeout can leave the GUI thread blocked in
+     * QThread::wait() and unable to service that request - the whole UI, Kate
+     * included, freezes.
+     */
+    virtual bool requiresGuiThread() const { return false; }
+
     ToolDefinition toToolDefinition() const {
         ToolDefinition def;
         def.type = "function";
@@ -68,6 +82,9 @@ signals:
     void toolUnregistered(const QString &name);
 
 private:
+    /** Shared post-processing (audit log + hints) for both execution paths. */
+    QJsonObject finishExecution(const QString &name, const QJsonObject &args, QJsonObject result);
+
     QMap<QString, AgentTool*> m_tools;
     PermissionManager *m_permissionManager = nullptr;
     AuditLogger *m_auditLogger = nullptr;

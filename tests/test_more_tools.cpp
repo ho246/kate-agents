@@ -67,10 +67,10 @@ private slots:
         QVERIFY(schema.contains("properties"));
     }
 
-    void testFindPathToolRequiresPermission()
+    void testFindPathToolDoesNotRequirePermission()
     {
         FindPathTool tool;
-        QVERIFY(tool.requiresPermission() == true);
+        QVERIFY(tool.requiresPermission() == false);
     }
 
     void testEditFileToolName()
@@ -90,6 +90,21 @@ private slots:
     {
         EditFileTool tool;
         QVERIFY(tool.requiresPermission() == true);
+    }
+
+    void testUIFileToolsDeclareGuiThreadExecution()
+    {
+        // Regression guard for the freeze: these tools show a modal diff
+        // preview, so they must run on the GUI thread rather than on a worker
+        // QThread with a timeout (which deadlocked the whole UI).
+        EditFileTool edit;
+        QVERIFY(edit.requiresGuiThread());
+
+        ApplyDiffTool apply;
+        QVERIFY(apply.requiresGuiThread());
+
+        WriteFileTool write;
+        QVERIFY(write.requiresGuiThread());
     }
 
     void testEditFileToolExecuteNotExists()

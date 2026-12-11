@@ -295,18 +295,32 @@ private slots:
 
     void testPermissionManagerSessionAcrossTools()
     {
+        // Read-only tools run without asking; a mutating tool still prompts and,
+        // with no UI attached, fails closed.
         PermissionManager pm;
         pm.setDefaultPolicy(PermissionPolicy::Confirm);
 
-        pm.grantPermission("read_file");
-        pm.grantPermission("grep");
-        QVERIFY(pm.isAllowed("read_file"));
-        QVERIFY(pm.isAllowed("grep"));
-        QVERIFY(!pm.isAllowed("edit_file"));
+        ToolRegistry registry;
+        registry.setPermissionManager(&pm);
+        registry.registerTool(new MockTool("read_file", false));
+        registry.registerTool(new MockTool("grep", false));
+        registry.registerTool(new MockTool("edit_file", true));
 
-        pm.clearSessionPermissions();
-        QVERIFY(!pm.isAllowed("read_file"));
-        QVERIFY(!pm.isAllowed("grep"));
+        QVERIFY(!registry.requiresPermission("read_file"));
+        QVERIFY(!registry.requiresPermission("grep"));
+        QVERIFY(registry.requiresPermission("edit_file"));
+
+        QCOMPARE(registry.executeTool("read_file", {})["success"].toBool(), true);
+        QCOMPARE(registry.executeTool("grep", {})["success"].toBool(), true);
+
+        const QJsonObject denied = registry.executeTool("edit_file", {});
+        QCOMPARE(denied["success"].toBool(), false);
+        QCOMPARE(denied["requires_permission"].toBool(), true);
+
+        // A standing grant is not consulted by the executor - the answer is
+        // per-invocation - so the deny above stays denied.
+        pm.grantPermission("edit_file");
+        QCOMPARE(registry.executeTool("edit_file", {})["success"].toBool(), false);
     }
 
     void testConfigManagerProvidersPreserved()

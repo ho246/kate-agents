@@ -203,6 +203,9 @@ public:
 
     bool requiresPermission() const override { return true; }
 
+    // Shows a modal DiffPreviewDialog; see EditFileTool::requiresGuiThread().
+    bool requiresGuiThread() const override { return true; }
+
 private:
     static QJsonObject makeError(const QString &error)
     {
@@ -284,9 +287,11 @@ private:
         return true;
     }
 
-    // DiffPreviewDialog must run on the GUI thread; ToolRegistry::executeTool()
-    // runs tools on a plain QThread, so marshal like EditFileTool/ApplyDiffTool.
-    // An empty "original" renders as an all-added diff.
+    // DiffPreviewDialog must run on the GUI thread. This tool declares
+    // requiresGuiThread(), so ToolRegistry executes it synchronously on the
+    // GUI thread and the dialog runs directly; the marshalling below is only a
+    // defensive fallback for direct calls from elsewhere. An empty "original"
+    // renders as an all-added diff.
     bool requestPreview(const QString &resolvedPath, const QString &content) const
     {
         int dialogResult = QDialog::Rejected;

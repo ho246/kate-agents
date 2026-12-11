@@ -31,35 +31,26 @@ QJsonObject ToolRegistry::executeTool(const QString &name, const QJsonObject &ar
         return QJsonObject{{"error", errorMsg}, {"success", false}};
     }
 
-        if (m_tools[name]->requiresPermission()) {
-        const PermissionPolicy policy = m_permissionManager
-            ? m_permissionManager->getToolPolicy(name)
-            : PermissionPolicy::Confirm;
+    if (m_tools[name]->requiresPermission()) {
+        // PermissionManager is the single gate: it owns the policy lookup, the
+        // GUI-thread requirement and the "nobody can answer" fallback. With no
+        // manager configured there is no policy to consult, so the historical
+        // behaviour is kept and the tool runs.
+        const bool granted = !m_permissionManager
+            || m_permissionManager->requestPermission(name, args);
 
-        if (policy != PermissionPolicy::Allow) {
-            bool granted = true;
-            if (m_permissionManager) {
-                const bool onGuiThread = QCoreApplication::instance()
-                    && QThread::currentThread() == QCoreApplication::instance()->thread();
-                // No UI thread means no one can answer: fail closed rather
-                // than blocking the worker forever.
-                granted = onGuiThread
-                    && m_permissionManager->requestPermission(name, args, !onGuiThread);
-            }
-
-            if (!granted) {
-                if (m_auditLogger) {
-                    m_auditLogger->logPermissionDecision(name, false);
-                }
-                return QJsonObject{
-                    {"error", i18n("Permission denied for tool '%1'.", name)},
-                    {"success", false},
-                    {"requires_permission", true}
-                };
-            }
+        if (!granted) {
             if (m_auditLogger) {
-                m_auditLogger->logPermissionDecision(name, true);
+                m_auditLogger->logPermissionDecision(name, false);
             }
+            return QJsonObject{
+                {"error", i18n("Permission denied for tool '%1'.", name)},
+                {"success", false},
+                {"requires_permission", true}
+            };
+        }
+        if (m_auditLogger) {
+            m_auditLogger->logPermissionDecision(name, true);
         }
     }
 
@@ -69,6 +60,19 @@ QJsonObject ToolRegistry::executeTool(const QString &name, const QJsonObject &ar
     }
 
     AgentTool *tool = m_tools[name];
+
+    // UI-confirmation tools must run on the GUI thread. Spawning a worker and
+    // racing a timeout against a modal diff preview deadlocks: the worker
+    // blocks in a Qt::BlockingQueuedConnection waiting for the GUI thread to
+    // run the dialog, and when the timeout fires the GUI thread blocks in
+    // QThread::wait() and can never service that request - the whole UI,
+    // Kate included, freezes. These tools are fast file operations, so running
+    // them synchronously on the calling thread keeps the dialog on the GUI
+    // thread and removes the deadlock entirely.
+    if (tool->requiresGuiThread()) {
+        return finishExecution(name, args, tool->execute(args));
+    }
+
     ToolExecutionContext ctx;
     QTimer timer;
     QEventLoop loop;
@@ -120,8 +124,11 @@ QJsonObject ToolRegistry::executeTool(const QString &name, const QJsonObject &ar
     workerThread->wait();
     workerThread->deleteLater();
 
-    QJsonObject result = ctx.result;
-    
+    return finishExecution(name, args, ctx.result);
+}
+
+QJsonObject ToolRegistry::finishExecution(const QString &name, const QJsonObject &args, QJsonObject result)
+{
     // Log to audit trail
     if (m_auditLogger) {
         bool success = result["success"].toBool();

@@ -194,10 +194,11 @@ public:
         return out;
     }
 
-    // Gated because this shells out to find(1). Making it permission-free to
-    // match GrepTool is a policy change; it also requires updating the
-    // assertions in tests/test_more_tools.cpp and tests/test_tools.cpp.
-    bool requiresPermission() const override { return true; }
+    // Read-only glob search, confined to the project root by ProjectSandbox.
+    // It does shell out to find(1), but with a fixed, non-user-controlled
+    // argument vector - there is nothing for the user to approve that the
+    // sandbox has not already enforced. Matches GrepTool.
+    bool requiresPermission() const override { return false; }
 };
 
 #endif

@@ -2,6 +2,35 @@
 #include "../src/toolregistry.h"
 #include "../src/tools/readfiletool.h"
 #include "../src/tools/greptool.h"
+#include <QThread>
+
+// A tool that mirrors the UI-confirmation tools (EditFileTool & friends): it
+// reports requiresGuiThread(), so the registry must run it synchronously on
+// the calling thread instead of on a worker QThread with a timeout.
+class MockGuiTool : public AgentTool
+{
+    Q_OBJECT
+
+public:
+    explicit MockGuiTool(QObject *parent = nullptr) : AgentTool(parent), m_name(QLatin1String("mock_gui")) {}
+    QString name() const override { return m_name; }
+    QString description() const override { return QStringLiteral("mock GUI tool"); }
+    QJsonObject parametersSchema() const override { return QJsonObject{}; }
+    QJsonObject execute(const QJsonObject &args) override {
+        const bool onGuiThread = QCoreApplication::instance()
+            && QThread::currentThread() == QCoreApplication::instance()->thread();
+        return QJsonObject{
+            {"success", true},
+            {"on_gui_thread", onGuiThread},
+            {"echo", args["x"].toString()}
+        };
+    }
+    bool requiresPermission() const override { return false; }
+    bool requiresGuiThread() const override { return true; }
+
+private:
+    QString m_name;
+};
 
 class TestToolRegistryUtils : public QObject
 {
@@ -79,6 +108,22 @@ private slots:
         ToolRegistry registry;
         ReadFileTool tool1;
         QVERIFY(tool1.name() == "read_file");
+    }
+
+    void testGuiThreadToolRunsSynchronouslyOnCallingThread()
+    {
+        // Regression guard for the UI freeze: a requiresGuiThread() tool must
+        // be executed on the calling thread (no worker QThread, no timeout
+        // racing the modal dialog), and its result must reach the registry.
+        ToolRegistry registry;
+        registry.registerTool(new MockGuiTool());
+        QVERIFY(registry.hasTool("mock_gui"));
+        QVERIFY(registry.requiresPermission("mock_gui") == false);
+
+        QJsonObject result = registry.executeTool("mock_gui", {{"x", "hello"}});
+        QVERIFY(result["success"].toBool());
+        QCOMPARE(result["echo"].toString(), QStringLiteral("hello"));
+        QVERIFY(result["on_gui_thread"].toBool());
     }
 };
 

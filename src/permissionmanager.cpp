@@ -41,9 +41,6 @@ PermissionPolicy PermissionManager::getToolPolicyLocked(const QString &toolName)
     if (m_policyOverrides.contains(toolName)) {
         return m_policyOverrides.value(toolName);
     }
-    if (m_policyOverrides.contains(QString())) {
-        return m_policyOverrides.value(QString());
-    }
     return m_defaultPolicy;
 }
 
@@ -51,31 +48,6 @@ PermissionPolicy PermissionManager::getToolPolicy(const QString &toolName) const
 {
     QMutexLocker locker(&m_mutex);
     return getToolPolicyLocked(toolName);
-}
-
-bool PermissionManager::requiresConfirmation(const QString &toolName) const
-{
-    return getToolPolicy(toolName) == PermissionPolicy::Confirm;
-}
-
-bool PermissionManager::isAllowed(const QString &toolName) const
-{
-    // Pure query: read the standing session answer without consuming it.
-    // One approval authorises as many checks as the caller wants to make;
-    // the one-invocation-per-verdict rule lives in requestPermission(),
-    // which is what ToolRegistry actually gates execution on.
-    QMutexLocker locker(&m_mutex);
-
-    if (m_denied.contains(toolName)) {
-        return false;
-    }
-    if (m_granted.contains(toolName)) {
-        return true;
-    }
-
-    // No standing answer: only an explicit Allow override runs unattended,
-    // and Confirm/Deny both mean not-without-asking.
-    return getToolPolicyLocked(toolName) == PermissionPolicy::Allow;
 }
 
 void PermissionManager::setPermissionUiActive(bool active)
@@ -91,8 +63,7 @@ bool PermissionManager::permissionUiActive() const
 }
 
 bool PermissionManager::requestPermission(const QString &toolName,
-                                          const QJsonObject &args,
-                                          bool suppressDialogs)
+                                          const QJsonObject &args)
 {
     const PermissionPolicy policy = getToolPolicy(toolName);
 
@@ -103,7 +74,10 @@ bool PermissionManager::requestPermission(const QString &toolName,
         return false;
     }
 
-    if (suppressDialogs || !permissionUiActive()) {
+    // The callers that used to pass suppressDialogs now simply do not call us
+    // when no UI exists. The GUI-thread requirement is enforced below, so the
+    // only thing left to check is whether anyone can answer at all.
+    if (!permissionUiActive()) {
         qWarning() << "PermissionManager: refusing" << toolName
                    << "- no permission UI is available to ask the user.";
         return false;

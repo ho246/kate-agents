@@ -52,137 +52,118 @@ private slots:
         QCOMPARE(pm.getToolPolicy("unset_tool"), PermissionPolicy::Allow);
     }
 
-    void testRequiresConfirmationConfirmPolicy()
-    {
-        PermissionManager pm;
-        pm.setDefaultPolicy(PermissionPolicy::Confirm);
-        QVERIFY(pm.requiresConfirmation("any_tool"));
-    }
-
-    void testRequiresConfirmationAllowPolicy()
+    void testRequestPermissionAllowSkipsDialog()
     {
         PermissionManager pm;
         pm.setDefaultPolicy(PermissionPolicy::Allow);
-        QVERIFY(!pm.requiresConfirmation("any_tool"));
+        QSignalSpy spy(&pm, &PermissionManager::permissionRequested);
+
+        QVERIFY(pm.requestPermission("any_tool"));
+        QCOMPARE(spy.count(), 0);   // an explicit Allow never bothers the user
     }
 
-    void testRequiresConfirmationDenyPolicy()
+    void testRequestPermissionDenyWithoutAsking()
     {
         PermissionManager pm;
         pm.setDefaultPolicy(PermissionPolicy::Deny);
-        QVERIFY(!pm.requiresConfirmation("any_tool"));
+        QSignalSpy spy(&pm, &PermissionManager::permissionRequested);
+
+        QVERIFY(!pm.requestPermission("any_tool"));
+        QCOMPARE(spy.count(), 0);
     }
 
-    void testRequiresConfirmationToolSpecific()
+    void testRequestPermissionFailsClosedWithoutUi()
+    {
+        // Confirm policy, but nothing can answer: deny rather than hang.
+        PermissionManager pm;
+        pm.setDefaultPolicy(PermissionPolicy::Confirm);
+        QVERIFY(!pm.requestPermission("any_tool"));
+    }
+
+    void testToolSpecificConfirmOverridesAllowDefault()
     {
         PermissionManager pm;
         pm.setDefaultPolicy(PermissionPolicy::Allow);
         pm.setToolPolicy("dangerous_tool", PermissionPolicy::Confirm);
 
-        QVERIFY(pm.requiresConfirmation("dangerous_tool"));
-        QVERIFY(!pm.requiresConfirmation("safe_tool"));
+        // With no UI the Confirm override fails closed. Had the Allow default
+        // been used instead, this would have returned true without asking.
+        QVERIFY(!pm.requestPermission("dangerous_tool"));
+        QVERIFY(pm.requestPermission("harmless_tool"));
     }
 
-    void testIsAllowedWithAllowPolicy()
+    void testGrantIsHonouredByPendingRequest()
     {
         PermissionManager pm;
-        pm.setDefaultPolicy(PermissionPolicy::Allow);
-        QVERIFY(pm.isAllowed("any_tool"));
+        pm.setPermissionUiActive(true);
+
+        QString seenTool;
+        QObject::connect(&pm, &PermissionManager::permissionRequested, &pm,
+                         [&pm, &seenTool](const QString &tool, const QJsonObject &) {
+                             seenTool = tool;
+                             pm.grantPermission(tool);
+                         });
+
+        QVERIFY(pm.requestPermission("tool_a"));
+        QCOMPARE(seenTool, QStringLiteral("tool_a"));
     }
 
-    void testIsAllowedWithDenyPolicy()
+    void testDenyIsHonouredByPendingRequest()
     {
         PermissionManager pm;
-        pm.setDefaultPolicy(PermissionPolicy::Deny);
-        QVERIFY(!pm.isAllowed("any_tool"));
+        pm.setPermissionUiActive(true);
+
+        QObject::connect(&pm, &PermissionManager::permissionRequested, &pm,
+                         [&pm](const QString &tool, const QJsonObject &) {
+                             pm.denyPermission(tool);
+                         });
+
+        QVERIFY(!pm.requestPermission("tool_a"));
     }
 
-    void testIsAllowedWithConfirmPolicy()
+    void testCancelPendingRequestDenies()
     {
+        // Models a dialog dismissed with ESC / the window close button.
         PermissionManager pm;
-        pm.setDefaultPolicy(PermissionPolicy::Confirm);
-        QVERIFY(!pm.isAllowed("any_tool"));
+        pm.setPermissionUiActive(true);
+
+        QObject::connect(&pm, &PermissionManager::permissionRequested, &pm,
+                         [&pm](const QString &, const QJsonObject &) {
+                             pm.cancelPendingRequest();
+                         });
+
+        QVERIFY(!pm.requestPermission("tool_a"));
     }
 
-    void testGrantPermission()
+    void testArgsAreForwardedToTheDialog()
     {
         PermissionManager pm;
-        pm.setDefaultPolicy(PermissionPolicy::Deny);
-        QVERIFY(!pm.isAllowed("tool_a"));
+        pm.setPermissionUiActive(true);
 
-        pm.grantPermission("tool_a");
-        QVERIFY(pm.isAllowed("tool_a"));
-    }
+        QString seenCommand;
+        QObject::connect(&pm, &PermissionManager::permissionRequested, &pm,
+                         [&pm, &seenCommand](const QString &tool, const QJsonObject &args) {
+                             seenCommand = args.value("command").toString();
+                             pm.denyPermission(tool);
+                         });
 
-    void testDenyPermission()
-    {
-        PermissionManager pm;
-        pm.setDefaultPolicy(PermissionPolicy::Allow);
-        QVERIFY(pm.isAllowed("tool_a"));
-
-        pm.denyPermission("tool_a");
-        QVERIFY(!pm.isAllowed("tool_a"));
-    }
-
-    void testGrantThenDeny()
-    {
-        PermissionManager pm;
-        pm.grantPermission("tool_a");
-        QVERIFY(pm.isAllowed("tool_a"));
-
-        pm.denyPermission("tool_a");
-        QVERIFY(!pm.isAllowed("tool_a"));
-    }
-
-    void testDenyThenGrant()
-    {
-        PermissionManager pm;
-        pm.denyPermission("tool_a");
-        QVERIFY(!pm.isAllowed("tool_a"));
-
-        pm.grantPermission("tool_a");
-        QVERIFY(pm.isAllowed("tool_a"));
+        QVERIFY(!pm.requestPermission("terminal",
+                                      QJsonObject{{"command", "rm -rf build"}}));
+        QCOMPARE(seenCommand, QStringLiteral("rm -rf build"));
     }
 
     void testClearSessionPermissions()
     {
         PermissionManager pm;
-        pm.setDefaultPolicy(PermissionPolicy::Deny);
-
         pm.grantPermission("tool_a");
         pm.grantPermission("tool_b");
-        QVERIFY(pm.isAllowed("tool_a"));
-        QVERIFY(pm.isAllowed("tool_b"));
 
         pm.clearSessionPermissions();
-        QVERIFY(!pm.isAllowed("tool_a"));
-        QVERIFY(!pm.isAllowed("tool_b"));
-    }
 
-    void testClearSessionPermissionsEmpty()
-    {
-        PermissionManager pm;
-        pm.clearSessionPermissions();
-    }
-
-    void testMultipleToolsIndependent()
-    {
-        PermissionManager pm;
-        pm.setDefaultPolicy(PermissionPolicy::Deny);
-
-        pm.grantPermission("tool_a");
-        QVERIFY(pm.isAllowed("tool_a"));
-        QVERIFY(!pm.isAllowed("tool_b"));
-    }
-
-    void testSessionPermissionOverridesPolicy()
-    {
-        PermissionManager pm;
-        pm.setToolPolicy("tool_a", PermissionPolicy::Deny);
-        QVERIFY(!pm.isAllowed("tool_a"));
-
-        pm.grantPermission("tool_a");
-        QVERIFY(pm.isAllowed("tool_a"));
+        // No UI is attached, so the Confirm default must now fail closed:
+        // proves the cleared grants are not consulted any more.
+        QVERIFY(!pm.requestPermission("tool_a"));
+        QVERIFY(!pm.requestPermission("tool_b"));
     }
 
     void testRequestPermissionEmitsSignal()
@@ -255,11 +236,11 @@ private slots:
         pm.setDefaultPolicy(PermissionPolicy::Allow);
         pm.grantPermission("tool_a");
 
-        pm.setDefaultPolicy(PermissionPolicy::Deny);
-        QVERIFY(pm.isAllowed("tool_a"));
+        // Policy decides first: an explicit Allow still runs unattended.
+        QVERIFY(pm.requestPermission("tool_a"));
 
-        pm.clearSessionPermissions();
-        QVERIFY(!pm.isAllowed("tool_a"));
+        pm.setDefaultPolicy(PermissionPolicy::Deny);
+        QVERIFY(!pm.requestPermission("tool_a"));
     }
 
     void testToolPolicyOverwritten()
@@ -272,28 +253,44 @@ private slots:
         QCOMPARE(pm.getToolPolicy("tool_a"), PermissionPolicy::Deny);
     }
 
-    void testEmptyToolName()
+    void testClearToolPolicyFallsBackToDefault()
     {
         PermissionManager pm;
         pm.setDefaultPolicy(PermissionPolicy::Allow);
-        QVERIFY(pm.isAllowed(""));
-        pm.grantPermission("");
-        QVERIFY(pm.isAllowed(""));
+        pm.setToolPolicy("tool_a", PermissionPolicy::Deny);
+        QCOMPARE(pm.getToolPolicy("tool_a"), PermissionPolicy::Deny);
+
+        pm.clearToolPolicy("tool_a");
+        QCOMPARE(pm.getToolPolicy("tool_a"), PermissionPolicy::Allow);
     }
 
-    void testManyTools()
+    void testEmptyToolNameUsesDefaultPolicy()
+    {
+        // An empty name is not special-cased into a global override any more;
+        // it just misses the override table and lands on the default.
+        PermissionManager pm;
+        pm.setDefaultPolicy(PermissionPolicy::Allow);
+        QCOMPARE(pm.getToolPolicy(""), PermissionPolicy::Allow);
+
+        pm.setToolPolicy("", PermissionPolicy::Deny);
+        QCOMPARE(pm.getToolPolicy(""), PermissionPolicy::Deny);
+        QCOMPARE(pm.getToolPolicy("any_tool"), PermissionPolicy::Allow);
+    }
+
+    void testManyToolsAreIndependent()
     {
         PermissionManager pm;
         pm.setDefaultPolicy(PermissionPolicy::Deny);
 
         for (int i = 0; i < 100; ++i) {
-            pm.grantPermission(QStringLiteral("tool_%1").arg(i));
+            pm.setToolPolicy(QStringLiteral("tool_%1").arg(i), PermissionPolicy::Allow);
         }
 
         for (int i = 0; i < 100; ++i) {
-            QVERIFY(pm.isAllowed(QStringLiteral("tool_%1").arg(i)));
+            QCOMPARE(pm.getToolPolicy(QStringLiteral("tool_%1").arg(i)),
+                     PermissionPolicy::Allow);
         }
-        QVERIFY(!pm.isAllowed("tool_100"));
+        QCOMPARE(pm.getToolPolicy("tool_100"), PermissionPolicy::Deny);
     }
 };
 

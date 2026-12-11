@@ -36,24 +36,6 @@ public:
     void clearToolPolicy(const QString &toolName);
     PermissionPolicy getToolPolicy(const QString &toolName) const;
 
-    bool requiresConfirmation(const QString &toolName) const;
-
-    /**
-     * Returns true if the tool has a standing session approval.
-     *
-     * Pure query: it never consumes or discards a recorded answer, so it is
-     * safe to call repeatedly (logging, UI state, guards, retries).
-     *
-     * Precedence: a session answer (grant or deny) recorded since the last
-     * clearSessionPermissions() wins over the policy; otherwise the tool policy
-     * decides, so only an explicit Allow runs unattended.
-     *
-     * This is NOT the gate the tool executor uses: ToolRegistry calls
-     * requestPermission(), which asks the user and returns the verdict for
-     * that single invocation. isAllowed() reports standing state only.
-     */
-    bool isAllowed(const QString &toolName) const;
-
     /**
      * Blocks the calling thread until the user answers.
      *
@@ -61,13 +43,15 @@ public:
      * direct signal connection, so a non-GUI caller would block its own event
      * loop and never observe the response.
      *
-     * Returns immediately for Allow/Deny policies. When @p suppressDialogs is
-     * true (no UI is attached that could answer) the request is denied rather
+     * Returns immediately for Allow/Deny policies. When no UI is attached that
+     * could answer (see setPermissionUiActive()) the request is denied rather
      * than waiting for an answer that can never arrive.
+     *
+     * This is the single gate for tool execution: ToolRegistry calls it and
+     * does no permission reasoning of its own.
      */
     bool requestPermission(const QString &toolName,
-                           const QJsonObject &args = {},
-                           bool suppressDialogs = false);
+                           const QJsonObject &args = {});
 
     /**
      * Whether a UI object is currently able to answer permissionRequested().
@@ -99,7 +83,7 @@ private:
 
     QMap<QString, bool> m_granted;   // standing session approvals, cleared explicitly
     QMap<QString, bool> m_denied;    // standing session denials, cleared explicitly
-    QMap<QString, PermissionPolicy> m_policyOverrides;  // key "" == global
+    QMap<QString, PermissionPolicy> m_policyOverrides;  // strict per-tool overrides
 
     PermissionPolicy m_defaultPolicy = PermissionPolicy::Confirm;
     bool m_permissionUiActive = false;

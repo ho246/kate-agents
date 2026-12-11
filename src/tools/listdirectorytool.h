@@ -87,7 +87,8 @@ public:
         };
     }
 
-    bool requiresPermission() const override { return true; }
+    // Read-only listing, confined to the project root by ProjectSandbox.
+    bool requiresPermission() const override { return false; }
 
 private:
     static constexpr int kMaxDepth = 6;

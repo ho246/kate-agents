@@ -185,6 +185,9 @@ public:
 
     bool requiresPermission() const override { return true; }
 
+    // Shows a modal DiffPreviewDialog; see EditFileTool::requiresGuiThread().
+    bool requiresGuiThread() const override { return true; }
+
 private:
     struct HunkLine {
         QChar prefix;   // ' ' = context, '-' = removed, '+' = added

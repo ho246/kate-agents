@@ -95,11 +95,15 @@ private slots:
 
     void testToolsRequirePermission()
     {
+        // Read-only tools run without asking; only mutating tools prompt.
         ReadFileTool readTool;
-        QVERIFY(readTool.requiresPermission() == true);
+        QVERIFY(readTool.requiresPermission() == false);
         
         GrepTool grepTool;
         QVERIFY(grepTool.requiresPermission() == false);
+
+        ListDirectoryTool listTool;
+        QVERIFY(listTool.requiresPermission() == false);
     }
 
     void testEditFileToolName()

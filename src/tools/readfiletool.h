@@ -264,7 +264,10 @@ public:
         return result;
     }
 
-    bool requiresPermission() const override { return true; }
+    // Read-only: reading a file inside the sandbox changes nothing, so asking
+    // the user once per file only trains them to click through dialogs. Matches
+    // GrepTool, which has always been permission-free.
+    bool requiresPermission() const override { return false; }
 };
 
 #endif
